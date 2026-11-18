@@ -171,6 +171,12 @@ The page's microphone can be fed with `say` recordings: generate WAVs into `publ
 override `navigator.mediaDevices.getUserMedia` in the page to return a `MediaStreamDestination`
 stream, and play the files into it. Trash the WAVs afterwards.
 
+## One code base
+
+One Expo app for iPhone and Android (`mobile/`), one brain for the Mac and the phones (`core/`). The
+platform code is apart: Kotlin in `mobile/modules/jarvis-native/android`, Swift in `mobile/modules/jarvis-native/ios`.
+Generated files stay out of git: `mobile/ios`, `mobile/android`, `mobile/qvac` (the worker bundle).
+
 ## Files
 
 | Path | What |
