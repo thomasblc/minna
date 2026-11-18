@@ -1,7 +1,7 @@
 #!/bin/bash
 # Speed bench on the Android phone, no video, no confirmations: types a few look-ups and prints each
 # turn's time and model passes. Jarvis must be open and primed. Reads only, nothing is sent.
-#   bash eval/android-speed.sh [label]
+#   bash eval/android-speed.sh [label] ["question" ...]   (questions replace the default six)
 set -u
 export PATH="$HOME/Library/Android/sdk/platform-tools:$PATH"
 LOG=$(mktemp)
@@ -17,6 +17,7 @@ Q=(
   "Any birthdays this week?"
   "Who is the CEO of Tether?"
 )
+LABEL=${1:-run}; [ $# -gt 1 ] && { shift; Q=("$@"); }
 for q in "${Q[@]}"; do
   n=$(turns)
   adb shell input tap 573 2490; sleep 0.6
@@ -27,5 +28,5 @@ for q in "${Q[@]}"; do
   sleep 3
 done
 kill $LC
-echo "== ${1:-run}"
-grep -E "TRACE step|TURN" "$LOG" | sed -E 's/^.*Jarvis  : //' | cut -c1-170
+echo "== $LABEL"
+grep -E "TRACE step|TRACE tool|TURN|ROUTE" "$LOG" | sed -E 's/^.*Jarvis  : //' | cut -c1-170

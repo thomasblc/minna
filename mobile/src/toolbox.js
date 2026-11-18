@@ -459,6 +459,13 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       const addressOf = (place) => { const f = matchContacts(String(place), book); return f.length === 1 && f[0].addresses.length ? { person: f[0].name, address: f[0].addresses[0] } : null }
       const to = addressOf(destination)
       const pos = await here(ctx).catch(() => null)
+      // A start the user never said, or just the town they are in ("from": "Limassol" for a trip
+      // across Limassol, seen 2026-11-18): the trip starts where the phone is.
+      const fold = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      const said = fold(`${ctx?.said || ''} ${ctx?.heard || ''}`)
+      const saidFrom = from && fold(from).split(/[^a-z0-9]+/).filter((w) => w.length >= 3).every((w) => said.includes(w))
+      const myTown = from && pos && ctx.place && String(ctx.place).split(',').some((part) => fold(part).replace(/[0-9]/g, '').trim() === fold(from).trim())
+      if (from && (!saidFrom || myTown)) { log(`ROUTE from "${from}" ignored (${saidFrom ? 'the town the user is in' : 'not said'})`); from = null }
       const start = from ? addressOf(from)?.address || String(from) : null
       if (!from && !pos) return { text: 'Location access is off, so the route cannot start from where the user is. Ask the user where they start from, or to allow location for Jarvis.' }
       const mapPath = decodeURIComponent(Paths.cache.uri.replace(/^file:\/\//, '')) + `route-${Date.now()}.png`

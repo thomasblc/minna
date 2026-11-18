@@ -44,6 +44,8 @@ const arg = (name, d) => { const a = args.find((x) => x.startsWith(`--${name}=`)
 // about 11 tokens a second) cut a route from 27.6 to 18.1 s but picked upcoming_birthdays for "move my
 // 12:30" and "is Marc free" in the showcase (Seeker 2026-11-18): 256 everywhere. --think=N overrides.
 const THINK = Number(arg('think', 256))
+// Android: the cap for the steps after the first (see ctx.thinkAfter in core/agent.mjs). --think-after=N.
+const THINK_AFTER = Platform.OS === 'android' ? Number(arg('think-after', 96)) : null
 // Android tests: --llm=cpu or --llm=gpu pins where BotPsy runs (kept for the next launches).
 // Extra llama.cpp keys after commas: --llm=cpu,threads=4,poll=50
 // Speed tests: --brain=<file> picks another published BotPsy GGUF (kept), --brain=default goes back.
@@ -309,7 +311,7 @@ export default function App () {
   const history = useRef([])
   // The send waiting for a yes (the card's buttons, or "yes, send it" said or typed, as on the Mac).
   const pendingRef = useRef(null)
-  const ctx = useRef({ router: 'all', tools: toolsNow(), me: mailBox.conf?.address || null, write: null, answer: getState('phone.writer', false) ? phoneAnswer : null, thinkBudget: THINK, dialect: 'qwen35', cache: { ready: {} }, trace: (line) => log(`TRACE ${line}`) })
+  const ctx = useRef({ router: 'all', tools: toolsNow(), me: mailBox.conf?.address || null, write: null, answer: getState('phone.writer', false) ? phoneAnswer : null, thinkBudget: THINK, thinkAfter: THINK_AFTER, dialect: 'qwen35', cache: { ready: {} }, trace: (line) => log(`TRACE ${line}`) })
   const voiceLang = useRef('en')
   const recorder = useAudioRecorder(RECORDING)
   const scroller = useRef(null)

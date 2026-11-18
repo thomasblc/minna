@@ -311,9 +311,13 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
     // As BotPsy's model card says (every published score used these): temp 0.3, top_p 0.95,
     // top_k 20, presence_penalty 1.5, thinking with no cap, predict 2048 or more.
     // JARVIS_BOTPSY=legacy: the old greedy, 256-token-thinking setup, for comparison.
+    // ctx.thinkAfter (Android): a smaller cap after the first step. The plan is made in step one
+    // (get_location, then the route); the next step only carries it out, and at 11 tokens a second a
+    // full 256-token think again cost 20 s (Seeker, 2026-11-18).
+    const think = step > 0 && ctx.thinkAfter != null ? ctx.thinkAfter : ctx.thinkBudget
     const generationParams = LEGACY
       ? { temp: 0, seed: 7, predict: 1500, ...(THINK_BUDGET != null ? { reasoning_budget: THINK_BUDGET } : {}) }
-      : { temp: 0.3, top_p: 0.95, top_k: 20, presence_penalty: 1.5, seed: 7 + (ctx.seedOffset || 0), predict: 2048, ...(ctx.thinkBudget != null ? { reasoning_budget: ctx.thinkBudget } : {}) }
+      : { temp: 0.3, top_p: 0.95, top_k: 20, presence_penalty: 1.5, seed: 7 + (ctx.seedOffset || 0), predict: 2048, ...(think != null ? { reasoning_budget: think } : {}) }
     const run = sdk.completion({ modelId, history: messages, stream: true, tools: defs, toolDialect: ctx.dialect || 'qwen35', captureThinking: true, generationParams, ...(seed ? { kvCache: turnKey, seedFrom: seed } : {}) })
     ctx.onRequest?.(run.requestId)
     // The visible answer is handed on as it is written, so the voice starts on the first sentence.

@@ -415,8 +415,11 @@ class JarvisNativeModule : Module() {
 
   // OpenStreetMap's Photon (komoot): free, no key. With a radius, only places inside that box (the
   // only way "nearest pharmacy" finds one in town: a position bias alone returned Toronto first).
-  private fun photon(q: String, near: Pair<Double, Double>?, radiusM: Double? = null): List<Place> {
+  // With a type ("marina"), only places of that type: "the marina" is Limassol Marina, not one of the
+  // apartment buildings named "Marina Court" that a name search returns first.
+  private fun photon(q: String, near: Pair<Double, Double>?, radiusM: Double? = null, type: String? = null): List<Place> {
     var bias = near?.let { "&lat=${it.first}&lon=${it.second}" } ?: ""
+    if (type != null) bias += "&osm_tag=:${URLEncoder.encode(type, "UTF-8")}"
     if (near != null && radiusM != null) {
       val dLat = radiusM / 111_000.0
       val dLon = radiusM / (111_000.0 * kotlin.math.cos(Math.toRadians(near.first)))
@@ -442,29 +445,60 @@ class JarvisNativeModule : Module() {
     }
   }
 
-  // Candidates from near the start (widening) and from anywhere; the one whose name shares the
-  // most words with the request wins (a town word counts double), then the closest. Same rule as iOS.
+  // "macdonald" is "McDonald's", "mcdonalds" is "mcdonald": Mac/Mc, a plural or possessive s, and
+  // one wrong letter in a long word (a spoken name is often spelled loosely) count as the same word.
+  private fun canon(w: String): String {
+    var x = w
+    if (x.startsWith("mac") && x.length > 5) x = "mc" + x.drop(3)
+    if (x.length > 5 && x.endsWith("s")) x = x.dropLast(1)
+    return x
+  }
+  private fun oneEdit(a: String, b: String): Boolean {
+    if (kotlin.math.abs(a.length - b.length) > 1) return false
+    var i = 0; var j = 0; var edits = 0
+    while (i < a.length && j < b.length) {
+      if (a[i] == b[j]) { i++; j++; continue }
+      if (++edits > 1) return false
+      when { a.length > b.length -> i++; a.length < b.length -> j++; else -> { i++; j++ } }
+    }
+    return edits + (a.length - i) + (b.length - j) <= 1
+  }
+  private fun same(a: String, b: String): Boolean {
+    val x = canon(a); val y = canon(b)
+    return x == y || (minOf(x.length, y.length) >= 6 && oneEdit(x, y))
+  }
+
+  // Candidates from near the start (widening) and from anywhere. The place that matches the most
+  // telling words wins (a long word counts more than "old" or "port", a town word double, a place
+  // that IS what was asked, an OpenStreetMap "marina", more than a building named "Marina Court").
+  // "McDonald's old port": the McDonald's nearest to the Old Port, not to the user. Same rule as iOS.
   private fun find(q: String, origin: Pair<Double, Double>?): Place? {
     val items = mutableListOf<Place>()
-    // Near the start first, widening. A request in words ("nearest pharmacy", "la gare la plus
-    // proche") rarely matches a place name whole: then each of its words is tried on its own,
-    // longest first, and what exists around the start wins.
-    val tries = listOf(q) + words(q).sortedByDescending { it.length }
     val want = words(q)
+    fun hits(text: String) = words(text).let { have -> want.filter { w -> have.any { same(it, w) } }.toSet() }
+    fun named(p: Place) = hits(listOfNotNull(p.name, p.street, p.kind).joinToString(" "))
     fun score(p: Place): Int {
-      val named = want.intersect(words(listOfNotNull(p.name, p.street, p.kind).joinToString(" "))).size
-      val town = want.intersect(words(listOfNotNull(p.town, p.region, p.country).joinToString(" "))).size
-      return named + 2 * town
+      val town = hits(listOfNotNull(p.town, p.region, p.country).joinToString(" "))
+      val kind = hits(p.kind?.substringAfter(' ') ?: "")
+      return named(p).sumOf { it.length } + 2 * town.sumOf { it.length } + kind.sumOf { it.length }
     }
-    // "The nearest X" means near, and an X: a place within 80 km that matches no word of the request
-    // (seen: "la gare la plus proche" gave a shop in France) is no answer, and the search goes on
-    // wider. Nothing at all: say so.
+    // A request in words ("nearest pharmacy", "la gare la plus proche") rarely matches a place name
+    // whole: each word is tried too, longest first, with its Mc spelling. "The nearest X" means near,
+    // and an X: a place that matches no word of the request is no answer.
+    val byLength = want.sortedByDescending { it.length }
+    val tries = ((listOf(q) + byLength.flatMap { w -> listOf(w, canon(w)).distinct() }).distinct().map { it to null as String? } + byLength.map { it to it }).take(9)
+    val key = want.maxByOrNull { it.length }
     val nearOnly = origin != null && nearby(q)
-    if (origin != null) search@ for (m in listOf(3_000.0, 15_000.0, 80_000.0)) {
-      for (t in tries) {
-        val near = (photon(t, origin, m) + (if (t == q) geocoder(q, origin, m) else emptyList())).filter { dist(origin.first, origin.second, it.lat, it.lon) <= m * 1.5 && (!nearOnly || score(it) > 0) }
-        if (near.isNotEmpty()) { items += near; break@search }
-      }
+    // Near the start first, widening, until something matches the most telling word.
+    if (origin != null) for (m in listOf(3_000.0, 15_000.0, 80_000.0)) {
+      // The words are looked up at the same time (one request each, about 0.5 s on mobile data).
+      val pool = java.util.concurrent.Executors.newFixedThreadPool(tries.size)
+      try {
+        val jobs = tries.map { (t, type) -> pool.submit<List<Place>> { photon(t, origin, m, type) + (if (t == q && type == null) geocoder(q, origin, m) else emptyList()) } }
+        for (j in jobs) items += (try { j.get(15, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) { emptyList() })
+          .filter { dist(origin.first, origin.second, it.lat, it.lon) <= m * 1.5 && (!nearOnly || score(it) > 0) }
+      } finally { pool.shutdownNow() }
+      if (key == null || items.any { key in named(it) }) break
     }
     if (nearOnly) {
       if (items.isEmpty()) return null
@@ -473,8 +507,15 @@ class JarvisNativeModule : Module() {
       items += photon(q, origin)
     }
     if (items.isEmpty()) return null
-    fun d(p: Place) = origin?.let { dist(it.first, it.second, p.lat, p.lon) } ?: 0.0
-    return items.sortedWith(compareByDescending<Place> { score(it) }.thenBy { d(it) }).first()
+    val top = items.maxOf { score(it) }
+    val best = items.filter { score(it) == top }
+    // The words the winner does not cover name where it is ("old port"): the place that best
+    // matches them is where to look from.
+    val rest = want - named(best.first()) - hits(listOfNotNull(best.first().town, best.first().region, best.first().country).joinToString(" "))
+    val anchor = if (rest.isEmpty()) null else items.filter { named(it).isNotEmpty() && rest.containsAll(named(it)) }.maxByOrNull { score(it) }
+    val from = anchor?.let { it.lat to it.lon } ?: origin
+    fun d(p: Place) = from?.let { dist(it.first, it.second, p.lat, p.lon) } ?: 0.0
+    return best.minByOrNull { d(it) }
   }
 
   private fun route(to: String, mode: String, fromQuery: String?, fromLat: Double?, fromLon: Double?, mapPath: String?): Map<String, Any?> {
