@@ -1,0 +1,7 @@
+dist/
+out/
+eval/results/
+out-sarah/
+bin/
+# Every local test profile (P2P identity keys, audit logs, user data).
+out-*/

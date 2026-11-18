@@ -1,0 +1,21 @@
+// The app side: Metro-safe wrappers around the worker plugin (plugin.js).
+import { loadModel, invokePlugin } from '@qvac/sdk'
+
+let id = null
+/** Starts the plugin once. modelSrc must name an existing local file (the plugin needs no model). */
+export async function start (anchorPath) {
+  if (id) return id
+  id = await loadModel({ modelType: 'jarvis-bare', modelSrc: anchorPath, modelConfig: {} })
+  return id
+}
+const call = (handler, params = {}) => invokePlugin({ modelId: id, handler, params })
+export const ping = (host) => call('ping', host ? { host } : {})
+export const mailLookup = (address) => call('mailLookup', { address })
+export const mailConnect = (address, password) => call('mailConnect', { address, password })
+export const mailRead = (conf, password, query) => call('mailRead', { conf, password, query })
+export const mailSend = (conf, password, mail) => call('mailSend', { conf, password, mail })
+export const friendsStart = (dir, name, busy = []) => call('friendsStart', { dir, name, busy })
+export const friendsList = () => call('friendsList')
+export const friendsInvite = (name) => call('friendsInvite', { name })
+export const friendsAccept = (code, name) => call('friendsAccept', { code, name })
+export const friendsAsk = (friend, intent, payload, ms) => call('friendsAsk', { friend, intent, payload, ms })

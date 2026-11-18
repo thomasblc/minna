@@ -1,0 +1,217 @@
+// The tools BotPsy can call, with the tier our code (not the model) uses to decide what happens:
+// read = runs straight away, act = waits for the user's "yes", money = never here (later, in the wallet).
+// Pure data and pure functions: no I/O, so the same file works on the Mac, Android and iOS.
+
+const fn = (name, description, properties = {}, required = []) => ({ type: 'function', name, description, parameters: { type: 'object', properties, required } })
+
+export const TOOLS = {
+  get_weather: {
+    tier: 'read',
+    def: fn('get_weather', "Get the weather forecast for a city. Leave city empty for the user's current location", {
+      city: { type: 'string', description: 'City name, empty for where the user is' },
+      date: { type: 'string', description: 'Date, YYYY-MM-DD. Empty for today' }
+    })
+  },
+  // Phone only for now (SDXS on the Neural Engine): `device` keeps it out of the Mac's tool list.
+  generate_image: {
+    tier: 'read',
+    device: 'phone',
+    def: fn('generate_image', 'Make a picture from a description, on this device. Use it when the user asks to draw, create, generate or imagine an image', {
+      prompt: { type: 'string', description: 'What the picture shows: a short visual description in English' }
+    })
+  },
+  get_location: {
+    tier: 'read',
+    def: fn('get_location', "Get the user's current location: street, town and country")
+  },
+  find_contact: {
+    tier: 'read',
+    def: fn('find_contact', "Look up a person in the user's contacts: phone numbers, email, home address, birthday and age. Understands names, nicknames and relations such as mom, dad or my sister", {
+      name: { type: 'string', description: 'Name, nickname or relation, as the user said it (for example "Sarah", "Luca Rossi", "mom")' }
+    }, ['name'])
+  },
+  upcoming_birthdays: {
+    tier: 'read',
+    def: fn('upcoming_birthdays', "List the user's contacts whose birthday is in the next days", {
+      days: { type: 'number', description: 'How many days ahead, 7 by default' }
+    })
+  },
+  read_messages: {
+    tier: 'read',
+    def: fn('read_messages', "Read the user's latest messages (iMessage, SMS and WhatsApp), optionally only from one person or only unread ones", {
+      contact: { type: 'string', description: 'Name of the person, optional' },
+      unread_only: { type: 'boolean', description: 'Only messages not read yet' }
+    })
+  },
+  send_message: {
+    tier: 'act',
+    def: fn('send_message', 'Send a text message to a contact. Only call when the user clearly asks to send, text, reply or tell someone something. The user confirms before it goes', {
+      contact: { type: 'string', description: 'Name, nickname or relation of the person, as the user said it (for example "Sarah" or "mom")' },
+      text: { type: 'string', description: 'The message as the user would write it. For "tell Sarah that I am late" it is "I am late"; for "tell my mom I landed" it is "I landed"; for "envoie un message à Sarah pour dire que j\'arrive" it is "J\'arrive"' },
+      app: { type: 'string', enum: ['messages', 'whatsapp'], description: 'messages (iMessage or SMS, the default) or whatsapp' }
+    }, ['contact', 'text'])
+  },
+  read_emails: {
+    tier: 'read',
+    def: fn('read_emails', "Read the user's latest emails from their mailbox: sender, subject and the start of the text. Optionally only from one person, only unread ones, or only those about something", {
+      from: { type: 'string', description: 'Name or email address of the sender, optional' },
+      about: { type: 'string', description: 'A word or topic the email is about, optional' },
+      unread_only: { type: 'boolean', description: 'Only emails not read yet' }
+    })
+  },
+  send_email: {
+    tier: 'act',
+    def: fn('send_email', 'Write and send an email. Only call when the user clearly asks to email, write an email, or reply to an email. The user confirms before it goes', {
+      to: { type: 'string', description: 'Name of the person, as the user said it, or an email address' },
+      about: { type: 'string', description: 'What the email should say, in the user\'s words' },
+      subject: { type: 'string', description: 'The subject, only if the user gave one' }
+    }, ['to', 'about'])
+  },
+  get_directions: {
+    tier: 'read',
+    def: fn('get_directions', 'Travel time and route from where the user is, and open it in Google Maps. Use it for "how long to get to", "how far is", "take me to". Places are found by name, so call it directly with the place as the user said it ("train station", "nearest pharmacy", "the lake")', {
+      destination: { type: 'string', description: "Place, address or business, as the user said it. For a person's home, call find_contact first and use the address" },
+      from: { type: 'string', description: 'Only when the user names a starting point ("from the office", "from Limassol Marina"); otherwise leave it out' },
+      mode: { type: 'string', enum: ['walking', 'driving', 'transit', 'bicycling'] }
+    }, ['destination'])
+  },
+  web_search: {
+    tier: 'read',
+    def: fn('web_search', 'Search the web for news, facts, people, scores, opening hours or anything recent', {
+      query: { type: 'string' }
+    }, ['query'])
+  },
+  look_at_screen: {
+    tier: 'read',
+    def: fn('look_at_screen', "Take a picture of the user's screen right now and read it. Call it directly for any question about the screen, page, window or tab, including requests like summarise this or what is this", {
+      question: { type: 'string', description: 'Optional: what the user wants to know' }
+    })
+  },
+  ask_friend_availability: {
+    tier: 'read',
+    def: fn('ask_friend_availability', "Ask a friend's own Jarvis, directly and privately, whether the friend is free at a time. Use it for questions like: is Sarah free on Saturday evening", {
+      friend: { type: 'string', description: 'The friend, as the user said it (for example "Sarah")' },
+      when: { type: 'string', description: 'When, as the user said it (for example "Saturday evening")' }
+    }, ['friend', 'when'])
+  },
+  // Contacts and calendar. The model passes the user's
+  // words; code reads the date (core/when.mjs), finds the event or contact, and every write waits
+  // for "yes". `device: 'phone'` until the Mac adapter (native/pim.swift) exists.
+  read_calendar: {
+    tier: 'read',
+    device: 'phone',
+    def: fn('read_calendar', "Read the user's own calendar: what is on a day or a week, when an event is, whether they are free at a time, their next meeting. Use it for questions like: what's on tomorrow, am I free Friday at 3, when is my dentist", {
+      when: { type: 'string', description: 'When, as the user said it (for example "tomorrow", "next week", "Friday at 3"). Empty for the next events' },
+      about: { type: 'string', description: 'Optional words the event is about, as the user said them (for example "dentist", "Luca")' }
+    })
+  },
+  create_event: {
+    tier: 'act',
+    device: 'phone',
+    def: fn('create_event', "Put a new event in the user's calendar, and invite people by email if they are named. Use it for: book, schedule, put, add, plan a meeting or lunch. The user confirms before it is saved", {
+      title: { type: 'string', description: 'Short title, for example "Lunch with Luca" or "Gym"' },
+      when: { type: 'string', description: 'Day and time as the user said it, for example "Thursday at 12:30" or "Monday 7 to 8"' },
+      duration_minutes: { type: 'number', description: 'Only if the user said how long' },
+      place: { type: 'string', description: 'Where, only if the user said it' },
+      people: { type: 'array', items: { type: 'string' }, description: 'Names of the people to invite, as the user said them' }
+    }, ['title', 'when'])
+  },
+  change_event: {
+    tier: 'act',
+    device: 'phone',
+    def: fn('change_event', "Move, rename, change the place of, or cancel an event already in the user's calendar. The user confirms before it changes", {
+      event: { type: 'string', description: 'Which event, as the user said it, for example "my 3 pm", "the dentist", "tomorrow\'s call with Elena"' },
+      new_when: { type: 'string', description: 'The new day and time, as the user said it, only to move it' },
+      new_title: { type: 'string', description: 'Only to rename it' },
+      new_place: { type: 'string', description: 'Only to change where it is' },
+      cancel: { type: 'boolean', description: 'true to cancel (delete) the event' }
+    }, ['event'])
+  },
+  save_contact: {
+    tier: 'act',
+    device: 'phone',
+    def: fn('save_contact', "Add a new contact or change an existing one: a new number, email, address, birthday, nickname or company. The user confirms before it is saved", {
+      name: { type: 'string', description: 'The person, as the user said it' },
+      phone: { type: 'string', description: 'Phone number, as said' },
+      email: { type: 'string', description: 'Email address' },
+      address: { type: 'string', description: 'Postal address' },
+      birthday: { type: 'string', description: 'Birthday as said, for example "4 March"' },
+      nickname: { type: 'string', description: 'What the user wants to call them' },
+      company: { type: 'string', description: 'Where they work' },
+      replace: { type: 'boolean', description: 'true when the user says new or changed (the old number or email is replaced), false to add one more' }
+    }, ['name'])
+  },
+  look_at_photo: {
+    tier: 'read',
+    def: fn('look_at_photo', 'Read and describe the photo the user just added. Call it directly for any question about the photo or picture', {
+      question: { type: 'string', description: 'Optional: what the user wants to know' }
+    })
+  }
+}
+
+export const tierOf = (name) => TOOLS[name]?.tier || 'unknown'
+
+// Which tools to show BotPsy for one request. Small models get worse as the list grows, so a
+// request sees at most MAX tools: the ones its words point to, then the everyday ones.
+const MAX = 6
+// English and French (the two languages Jarvis speaks today). \b does not see accented letters, so
+// French words are matched with a looser boundary.
+const HINTS = [
+  [/\b(weather|rain|raining|snow|sunny|umbrella|temperature|degrees|cold|hot|forecast|wind|jacket|coat)\b|m[ée]t[ée]o|pleut|pluie|neige|temps fait|parapluie|froid|chaud/i, ['get_weather']],
+  [/\b(where am i|my location|where are we|this address|current location|what street|which town)\b|o[uù] suis|o[uù] je suis|ma position/i, ['get_location']],
+  [/\b(e-?mails?|mails?|gmail|courriels?)\b/i, ['read_emails', 'send_email', 'find_contact']],
+  [/\b(text|message|messages|sms|imessage|whatsapp|reply|write to|tell \w+|let \w+ know|send|unread|inbox|wrote|texted|written)\b|envoie|[ée]cris|r[ée]ponds|dis [àa]|texto|nouveaux messages/i, ['read_messages', 'send_message', 'find_contact']],
+  [/\b(birthday|birthdays|born|turns \d+|turning|how old)\b|anniversaire/i, ['upcoming_birthdays', 'find_contact']],
+  [/\b(number|phone|email|address|contact|contacts|lives|live at|place|house|home|mom|mum|mother|dad|father|sister|brother)\b|num[ée]ro|adresse|maman|papa|habite/i, ['find_contact']],
+  [/\b(directions?|navigate|take me|bring me|get me to|drive|driving|walk to|bike|cycle|get to|how do i get|how do i walk|how long does it take|how long to|how far|travel time|commute|route|way to|maps|nearest|itinerar(?:y|ies)|get there|go there|how (?:do|can|should|could|would) (?:i|we) (?:go|get|reach)|how to (?:go|get|reach)|on foot|by foot|by car|by bike)\b|emm[eè]ne|itin[ée]raire|trajet|y aller|aller [àa]|comment aller|je vais (?:[àa]|au|aux|chez)|[àa] pied|en voiture|en v[ée]lo|la gare/i, ['get_directions', 'find_contact', 'get_location']],
+  [/\b(screen|this page|this window|this tab|on my mac|i'm looking at|what's this|whats this)\b|[ée]cran|cette page/i, ['look_at_screen']],
+  [/\b(photo|picture|image|pic)\b|cette photo|l'image/i, ['look_at_photo']],
+  [/\b(calendar|agenda|schedule|scheduled|meeting|meetings|appointment|event|events|dentist|doctor|what'?s on|what is on|what do i have|do i have (?:anything|something)|anything (?:on|planned)|am i free|my next|book|plan|reschedule|move my|cancel my|cancel the)\b|calendrier|rendez-vous|r[ée]union|qu.?est-ce que j.?ai|j.?ai quoi|ai-je|qu.?est-ce qui est pr[ée]vu|suis-je libre|annule|d[ée]place|planifie/i, ['read_calendar', 'create_event', 'change_event', 'find_contact']],
+  [/\b(save|add|new number|new email|new address|update|changed? (?:his|her|their)|contact card|from now on)\b|enregistre|ajoute|nouveau num[ée]ro|nouvelle adresse/i, ['save_contact', 'find_contact']],
+  [/\b(free|available|availability|busy)\b|dispo|libre/i, ['ask_friend_availability', 'read_calendar']],
+  [/\b(who|what|when|search|look up|google|news|latest|score|won|price|open|close|closes|hours|how much|how many|is it true|president)\b|qui a|cherche|combien|prix/i, ['web_search']]
+]
+const EVERYDAY = ['web_search', 'get_weather', 'read_messages', 'send_message', 'find_contact', 'get_location']
+
+/** Tool names for this request, most likely first. `previous` are the tools of the last turn (follow-ups). */
+export function shortlist (text, previous = []) {
+  const picked = []
+  const add = (n) => { if (TOOLS[n] && !picked.includes(n) && picked.length < MAX) picked.push(n) }
+  for (const [re, names] of HINTS) if (re.test(text)) names.forEach(add)
+  previous.forEach(add)
+  EVERYDAY.forEach(add)
+  return picked
+}
+
+export const defsFor = (names) => names.map((n) => TOOLS[n].def)
+
+// Which tools a request needs is decided by a language model reading it (the writer, Qwen3.5),
+// not by matching words: a list of words never covers every way of asking. BotPsy then sees only
+// those tools and calls them; a 0.8B model shown all 13 at once picks worse (93% vs 98%).
+export const ROUTER = [
+  'You choose which tools a voice assistant needs for the user\'s latest request. The tools:',
+  ...Object.values(TOOLS).filter((t) => !t.device).map((t) => `- ${t.def.name}: ${t.def.description.split(/\. |\.$/)[0]}`),
+  '',
+  'Reply with only the names of the tools the request needs, comma separated, in the order they would be used, at most 4.',
+  'Reply none when no tool is needed: greetings, small talk, or general knowledge you can answer yourself.',
+  'Read the request for what the user wants done, in any language and any wording. Use the conversation to understand short follow-ups ("and tomorrow?", "send it to him").',
+  'A person from the user\'s life (a name, "my mom", "him") needs find_contact before anything about that person.',
+  'Sending or sharing anything with someone (a message, the user\'s location, an arrival time) needs send_message or send_email, after the tools that find what to send.',
+  'A route, a travel time or a place to go to needs get_directions; add get_location before it when the trip starts from where the user is.',
+  'Facts that change (news, who holds a job now, prices, opening hours, scores) need web_search: your own knowledge may be out of date.',
+  'Only what the request needs: no weather, location or search the user did not ask for.'
+].join('\n')
+
+/** Tool names from the router's reply, known names only, in order. */
+export function parseRoute (reply) {
+  const picked = []
+  for (const w of String(reply || '').toLowerCase().match(/[a-z_]+/g) || []) if (TOOLS[w] && !picked.includes(w)) picked.push(w)
+  return picked.slice(0, 4)
+}
+
+/** The tools the request's own words point to (no follow-ups, no everyday fill). */
+export function hinted (text) {
+  const out = new Set()
+  for (const [re, names] of HINTS) if (re.test(text)) names.forEach((n) => out.add(n))
+  return [...out]
+}

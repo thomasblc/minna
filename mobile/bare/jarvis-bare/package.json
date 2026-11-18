@@ -1,0 +1,11 @@
+{
+  "name": "jarvis-bare",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Jarvis code that runs in the QVAC SDK's Bare worker on phones: email (IMAP/SMTP over bare-tls), later P2P friends.",
+  "exports": {
+    ".": "./client.js",
+    "./plugin": "./plugin.js"
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "name": "jarvis-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.js",
+  "description": "Jarvis on iPhone and Android. Own SDK copy (approved 2026-11-12): Expo 58 needs @qvac/sdk 0.24 while test/ is on 0.23.",
+  "scripts": {
+    "prebuild": "LANG=en_US.UTF-8 expo prebuild --clean --platform ios",
+    "start": "expo start --dev-client"
+  },
+  "dependencies": {
+    "@qvac/asr-ggml-android-arm64": "0.12.1",
+    "@qvac/asr-ggml-ios": "0.12.1",
+    "@qvac/diffusion-cpp-android-arm64": "0.35.1",
+    "@qvac/diffusion-cpp-ios": "0.35.1",
+    "@qvac/fabric-android-arm64": "0.29.2",
+    "@qvac/fabric-ios": "0.29.2",
+    "@qvac/sdk": "0.24.0",
+    "@qvac/tts-ggml-android-arm64": "0.15.1",
+    "@qvac/tts-ggml-ios": "0.15.1",
+    "expo": "~58.0.26",
+    "expo-audio": "~58.0.12",
+    "expo-build-properties": "~58.0.12",
+    "expo-contacts": "~58.0.11",
+    "expo-device": "~58.0.5",
+    "expo-file-system": "~58.0.14",
+    "expo-image-manipulator": "~58.0.16",
+    "expo-image-picker": "~58.0.10",
+    "expo-location": "~58.0.22",
+    "expo-modules-core": "~58.1.0",
+    "expo-secure-store": "~58.0.3",
+    "expo-sms": "~58.0.3",
+    "expo-status-bar": "~58.0.5",
+    "jarvis-bare": "file:./bare/jarvis-bare",
+    "jarvis-native": "file:./modules/jarvis-native",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-bare-kit": "^0.17.1"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.25.0"
+  }
+}

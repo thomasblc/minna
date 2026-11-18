@@ -1,0 +1,227 @@
+// Friends' agents, peer to peer, on Holepunch's stack (Hyperswarm over HyperDHT, Noise streams).
+// No server: each Jarvis has an Ed25519 identity, meets a friend on a topic only the two of them
+// know, and refuses any connection from a key that is not a friend (or a pending invite).
+//
+// What a friend's Jarvis may ask is typed, never free text the model would follow:
+//   free_busy {when}   -> answered from this user's busy slots, by code
+//   note {text}        -> shown to this user as a note from the friend's Jarvis; it triggers nothing
+// Pairing (a simple form of Keet's blind pairing): A makes an invite code (a random secret plus A's
+// key and name); B accepts it, joins the secret's topic and proves it holds the secret; A adds B.
+//
+// No platform import: `crypto` (Node's or bare-crypto), `Hyperswarm`, `hcrypto` (hypercore-crypto)
+// and `store` ({ read(name), write(name, value) }) come from the Mac (lib/friends.mjs) or the
+// phone's Bare worker (mobile/bare/jarvis-bare).
+const hex = (b) => Buffer.from(b).toString('hex')
+let crypto // set by createFriends
+/**
+ * What may travel as "when": day and time words and numbers only (an allowlist, English and French),
+ * at most 8 of them. A model fooled by a message or a page cannot put that content in "when" and
+ * send it to a peer: "free? the reset code is 123456" leaves as "soon".
+ */
+const WHEN_WORDS = new Set(('today tonight tomorrow yesterday morning afternoon evening night noon midnight lunch dinner weekend week month next this coming at from to until after before around in on the ' +
+  'monday tuesday wednesday thursday friday saturday sunday mon tue wed thu fri sat sun am pm ' +
+  "aujourd'hui aujourdhui ce cette soir soirée demain hier matin midi après-midi apres-midi après apres avant vers dans le la les semaine mois prochain prochaine weekend week-end à a de jusqu'à " +
+  'lundi mardi mercredi jeudi vendredi samedi dimanche').split(' '))
+const WHEN_FORM = /^(\d{1,2}([:h]\d{2})?(h|am|pm)?|\d{4}-\d{2}-\d{2}|\d{1,2}[/.]\d{1,2})$/i
+// A bare number counts only as a time ("at 8", "from 9 to 11") or a day of the month after a day word
+// ("the 21"), and one date at most: "12 34 56" or a 2FA code read from an SMS never leaves.
+const TIME_LEAD = new Set(['at', 'from', 'to', 'until', 'after', 'before', 'around', 'the', 'vers', 'à', 'a', 'de', "jusqu'à", 'le'])
+const isDate = (x) => /^(\d{4}-\d{2}-\d{2}|\d{1,2}[/.]\d{1,2})$/.test(x)
+// A real calendar date only: "1234-56-78" is digits, not a day.
+const realDate = (x) => { const m = /^(20\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$|^([1-9]|[12]\d|3[01])[/.]([1-9]|1[0-2])$/.exec(x); return !!m }
+export const whenToken = (w) => {
+  const words = String(w || '').toLowerCase().replace(/[?!,;]/g, ' ').split(/\s+/).filter(Boolean)
+  let dates = 0; let times = 0
+  const kept = words.filter((x, i) => {
+    if (WHEN_WORDS.has(x)) return true
+    if (!WHEN_FORM.test(x)) return false
+    if (isDate(x)) return realDate(x) && ++dates <= 1
+    if (++times > 2) return false // "from 9 to 11" at most
+    if (/^\d{1,2}$/.test(x)) return Number(x) <= 31 && TIME_LEAD.has(words[i - 1])
+    const t = /^(\d{1,2})(?:[:h](\d{2}))?(am|pm|h)?$/.exec(x)
+    return !!t && Number(t[1]) <= 24 && (!t[2] || Number(t[2]) < 60) // 8pm, 18:30, 18h30
+  })
+  // Anything else in the phrase means it is not a plain time phrase: send nothing specific.
+  if (!kept.length || kept.length < words.length) return kept.length && words.length - kept.length <= 1 ? kept.slice(0, 8).join(' ') : 'soon'
+  return kept.slice(0, 8).join(' ')
+}
+// Parts of the day, in hours, for the asked "when" (English and French words whenToken keeps).
+const PARTS = [ // afternoon before noon: "après-midi" contains "midi"
+  [/(afternoon|apr[eè]s-midi)/, 12, 18], [/\b(morning|matin)\b/, 6, 12], [/\b(noon|lunch|midi)\b/, 11, 14],
+  [/\b(evening|dinner|soir|soirée)\b/, 17, 23], [/\b(tonight)\b/, 17, 24], [/\b(night|nuit)\b/, 20, 24]
+]
+const hours = (h, m) => Number(h) + Number(m || 0) / 60
+/**
+ * The tool text for a friend's free/busy answer. It says outright whether the friend is free at the
+ * time asked: BotPsy read "busy Thursday 18:00 to 21:00" and answered "free tomorrow evening".
+ */
+export function friendAnswer (name, when, answer) {
+  const at = whenToken(when)
+  const head = `${name}'s Jarvis answered, peer to peer:`
+  // A busy answer is day words and time slots only ("Thursday 18:00 to 21:00, Friday 9:00 to 10:00"):
+  // anything else from a peer is not passed to the model.
+  const SLOT = '[A-Za-z]{0,10} ?\\d{1,2}:\\d{2} to \\d{1,2}:\\d{2}'
+  const busy = new RegExp(`^busy (${SLOT}(?:, ${SLOT}){0,11})$`).exec(String(answer || ''))?.[1]
+  if (String(answer || '') !== 'free' && !busy) return `${head} the answer could not be read.`
+  if (!busy) return `${head} ${name} is free ${at}.`
+  const slots = busy.replace(/(\d{1,2}:\d{2}) to (\d{1,2}:\d{2})/g, 'from $1 to $2')
+  // A slot past midnight ("22:00 to 01:00") ends the next day.
+  const spans = [...busy.matchAll(/(\d{1,2}):(\d{2}) to (\d{1,2}):(\d{2})/g)].map((m) => { const a = hours(m[1], m[2]); const b = hours(m[3], m[4]); return [a, b <= a ? b + 24 : b] })
+  // A clock time is more precise than a part of the day ("tomorrow evening at 8pm" is 20:00). Only a
+  // number with minutes or am/pm/h counts ("Friday the 21 at 3pm" is 15:00, not 21:00).
+  const clock = [...at.matchAll(/(?:^|\s)(\d{1,2})(?:[:h](\d{2}))?\s*(am|pm|h)?(?=\s|$)/g)].find((c) => c[2] || c[3])
+  let asked = null
+  if (clock) { const n = Number(clock[1]); const h = hours(clock[3] === 'pm' ? n % 12 + 12 : clock[3] === 'am' ? n % 12 : n, clock[2]); asked = [h, h + 1] }
+  asked ||= PARTS.find(([re]) => re.test(at))?.slice(1)
+  if (!asked || !spans.length) return `${head} ${name} is busy ${slots}, and free the rest of the time.`
+  const clash = spans.some(([a, b]) => a < asked[1] && b > asked[0])
+  return clash ? `${head} ${name} is NOT free ${at}: busy ${slots}.` : `${head} ${name} is free ${at} (busy only ${slots}).`
+}
+// The busy slots that matter for "when": the day it names (English, French, short forms, the
+// weekend), tomorrow, else today. Slots start with their day: "Thursday 18:00 to 21:00".
+const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+const DAY_WORDS = { ...Object.fromEntries(DAY_NAMES.map((d, i) => [d, i])), ...Object.fromEntries(DAY_NAMES.map((d, i) => [d.slice(0, 3), i])), dimanche: 0, lundi: 1, mardi: 2, mercredi: 3, jeudi: 4, vendredi: 5, samedi: 6 }
+export function busyFor (slots, when, now = new Date()) {
+  const w = String(when || '').toLowerCase()
+  const today = now.getDay(); const tomorrow = (today + 1) % 7
+  const named = w.split(/[^a-zà-ÿ-]+/).map((x) => DAY_WORDS[x]).find((x) => x !== undefined)
+  const days = /\b(weekend|week-end)\b/.test(w) ? [6, 0] : named !== undefined ? [named] : /\b(tomorrow|demain)\b/.test(w) ? [tomorrow] : [today]
+  const dayOf = (slot) => { const first = String(slot).toLowerCase().split(/\s+/)[0]; return first === 'today' || first === 'tonight' ? today : first === 'tomorrow' ? tomorrow : DAY_WORDS[first] }
+  return slots.filter((s) => days.includes(dayOf(s)))
+}
+const topicOf = (secretHex) => crypto.createHash('sha256').update(`jarvis-friends:${secretHex}`).digest()
+const proofOf = (secretHex, pkHex) => crypto.createHmac('sha256', Buffer.from(secretHex, 'hex')).update(pkHex).digest('hex')
+
+export function createFriends ({ name, store, deps, onNote = () => {}, onLog = () => {}, busy = () => [] }) {
+  crypto = deps.crypto
+  const { Hyperswarm, hcrypto } = deps
+  let id = store.read('identity')
+  if (!id) {
+    const kp = hcrypto.keyPair(); id = { publicKey: hex(kp.publicKey), secretKey: hex(kp.secretKey) }
+    store.write('identity', id)
+  }
+  const keyPair = { publicKey: Buffer.from(id.publicKey, 'hex'), secretKey: Buffer.from(id.secretKey, 'hex') }
+  let friends = store.read('friends') || []
+  const save = () => store.write('friends', friends)
+  const invites = new Map() // secretHex -> { at, name } (waiting for the friend; name = what this user calls them)
+  const peers = new Map() // publicKeyHex -> { conn, send }
+  const waiting = new Map() // request id -> resolve
+
+  const known = (pkHex) => friends.some((f) => f.publicKey === pkHex)
+  // Strangers are refused before any data is exchanged; while an invite is open, the newcomer may
+  // connect once to prove it holds the invite's secret.
+  const swarm = new Hyperswarm({ keyPair, firewall: (remote) => !known(hex(remote)) && invites.size === 0 })
+
+  swarm.on('connection', (conn, info) => {
+    const pk = hex(conn.remotePublicKey)
+    let buf = ''
+    const send = (msg) => conn.write(JSON.stringify(msg) + '\n')
+    conn.on('data', (d) => {
+      buf += d.toString()
+      let i
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1)
+        try { handle(pk, JSON.parse(line), send) } catch (e) { onLog({ kind: 'p2p-error', what: String(e.message).slice(0, 120) }) }
+      }
+    })
+    conn.on('error', () => {})
+    conn.on('close', () => { if (peers.get(pk)?.conn === conn) peers.delete(pk) })
+    if (known(pk)) { peers.set(pk, { conn, send }); onLog({ kind: 'p2p', what: `Connected to ${friendName(pk)}'s Jarvis` }) }
+    // A newcomer on an invite topic introduces itself with the proof.
+    send({ type: 'hello', name, publicKey: id.publicKey, proofs: pendingAccepts.map((s) => proofOf(s, id.publicKey)) })
+  })
+
+  // A name nobody else has: "Sarah", then "Sarah 2".
+  const localName = (mine, theirs) => {
+    const base = String(mine || theirs || 'Friend').replace(/[^\p{L}\p{N} .'-]/gu, '').trim().slice(0, 40) || 'Friend'
+    let n = base; let i = 2
+    while (friends.some((f) => f.name.toLowerCase() === n.toLowerCase())) n = `${base} ${i++}`
+    return n
+  }
+  const pendingAccepts = [] // secrets of invites this Jarvis accepted, to prove on first contact
+  const friendName = (pk) => friends.find((f) => f.publicKey === pk)?.name || pk.slice(0, 8)
+
+  function handle (pk, msg, send) {
+    if (msg.type === 'hello') {
+      if (!known(pk)) {
+        // Only an open invite's holder gets in: the proof is an HMAC of its key with the secret.
+        const secret = [...invites.keys()].find((s) => (msg.proofs || []).includes(proofOf(s, pk)))
+        if (!secret || msg.publicKey !== pk) return
+        const inv = invites.get(secret)
+        invites.delete(secret)
+        // The name is the one this user gave when inviting; the peer's own name is only kept as info,
+        // so a peer calling itself "Mom" cannot answer for Mom.
+        friends.push({ name: localName(inv?.name, msg.name), theirName: String(msg.name || '').slice(0, 40), publicKey: pk, topic: hex(topicOf(secret)), added: new Date().toISOString() })
+        save()
+        onLog({ kind: 'p2p', what: `${msg.name}'s Jarvis is now a friend` })
+      }
+      peers.set(pk, { conn: null, send })
+      return
+    }
+    if (!known(pk)) return
+    if (msg.type === 'ask' && msg.intent === 'free_busy') {
+      const when = whenToken(msg.when)
+      const slots = busy(when)
+      const answer = slots.length ? `busy ${slots.join(', ')}` : 'free'
+      onLog({ kind: 'p2p', what: `${friendName(pk)}'s Jarvis asked if you are free ${when}: answered ${answer}` })
+      send({ type: 'answer', id: msg.id, intent: 'free_busy', when, answer })
+    } else if (msg.type === 'ask' && msg.intent === 'note') {
+      onNote({ from: friendName(pk), text: String(msg.text || '').slice(0, 500) })
+      send({ type: 'answer', id: msg.id, intent: 'note', answer: 'delivered' })
+    } else if (msg.type === 'answer') {
+      waiting.get(msg.id)?.(msg); waiting.delete(msg.id)
+    }
+  }
+
+  async function joinAll () {
+    for (const f of friends) swarm.join(Buffer.from(f.topic, 'hex'), { server: true, client: true })
+    await swarm.flush().catch(() => {})
+  }
+  joinAll()
+
+  return {
+    name,
+    publicKey: id.publicKey,
+    list: () => friends.map((f) => ({ name: f.name, theirName: f.theirName || null, online: peers.has(f.publicKey) })),
+    // Exact name, or the first word of a name only when exactly one friend has it ("Sarah" for "Sarah Lee").
+    find: (q) => {
+      const n = String(q).toLowerCase().trim()
+      const exact = friends.find((f) => f.name.toLowerCase() === n)
+      if (exact) return exact
+      const first = friends.filter((f) => f.name.toLowerCase().split(' ')[0] === n)
+      return first.length === 1 ? first[0] : undefined
+    },
+    /** A code to give a friend once (QR, message). It opens the door for that one friend. */
+    async invite (forName = null) {
+      const secret = crypto.randomBytes(32).toString('hex')
+      invites.set(secret, { at: Date.now(), name: forName })
+      swarm.join(topicOf(secret), { server: true, client: true })
+      await swarm.flush().catch(() => {})
+      return `jarvis1:${Buffer.from(JSON.stringify({ s: secret, k: id.publicKey, n: name })).toString('base64url')}`
+    },
+    async accept (code, myName = null) {
+      const m = /^jarvis1:([\w-]+)$/.exec(String(code).trim())
+      if (!m) throw new Error('Not a Jarvis invite')
+      const { s, k, n } = JSON.parse(Buffer.from(m[1], 'base64url').toString())
+      if (!known(k)) { friends.push({ name: localName(myName, n), theirName: String(n || '').slice(0, 40), publicKey: k, topic: hex(topicOf(s)), added: new Date().toISOString() }); save() }
+      pendingAccepts.push(s)
+      swarm.join(topicOf(s), { server: true, client: true })
+      await swarm.flush().catch(() => {})
+      return friends.find((f) => f.publicKey === k)?.name || n
+    },
+    /** Ask a friend's Jarvis something typed; resolves with its answer or null after `ms`. */
+    async ask (friend, intent, payload = {}, ms = 8000) {
+      const f = this.find(friend)
+      if (!f) return { error: `No friend called ${friend}` }
+      const peer = peers.get(f.publicKey)
+      if (!peer) return { error: `${f.name}'s Jarvis is not reachable right now`, name: f.name }
+      const reqId = crypto.randomUUID()
+      const answer = new Promise((resolve) => { waiting.set(reqId, resolve); setTimeout(() => { waiting.delete(reqId); resolve(null) }, ms) })
+      peer.send({ type: 'ask', id: reqId, intent, ...payload })
+      const a = await answer
+      // Only the typed answer crosses over: the name and any error are ours, never the peer's text.
+      return a ? { name: f.name, answer: typeof a.answer === 'string' ? a.answer.slice(0, 600) : null } : { error: `${f.name}'s Jarvis did not answer`, name: f.name }
+    },
+    destroy: () => swarm.destroy()
+  }
+}

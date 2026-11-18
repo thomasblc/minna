@@ -1,0 +1,582 @@
+package expo.modules.jarvisnative
+
+import android.app.ActivityManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.location.Address
+import android.location.Geocoder
+import android.location.Location
+import android.net.Uri
+import android.os.Build
+import android.os.Debug
+import android.provider.Telephony
+import android.telephony.SmsManager
+import android.util.Log
+import expo.modules.kotlin.Promise
+import expo.modules.kotlin.exception.Exceptions
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.text.Normalizer
+import java.time.Instant
+import java.util.Locale
+import kotlin.concurrent.thread
+import kotlin.math.PI
+import kotlin.math.atan
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.tan
+
+// Jarvis's Android side. Same names and result shapes as JarvisNativeModule.swift, so the JS
+// (features.js, toolbox.js) runs unchanged; Android-only extras (SMS) are added at the end.
+class JarvisNativeModule : Module() {
+  companion object {
+    /** Set by MainActivity.onCreate (plugins/withAndroidJarvis.js): the activity was restored, not launched. */
+    @JvmStatic var restored = false
+
+    // Who may start hands-free listening: the system's assistant gesture (android, systemui) and adb
+    // for tests. Any app can send ACTION_ASSIST to an exported activity.
+    private val ASSIST_FROM = setOf("android", "com.android.systemui", "com.android.shell")
+
+    /** The launching package, unless the caller tried to name one (EXTRA_REFERRER can be forged). */
+    fun trustedAssist(a: android.app.Activity?, i: Intent?): Boolean {
+      if (a == null || i?.action != Intent.ACTION_ASSIST) return false
+      if (i.hasExtra(Intent.EXTRA_REFERRER) || i.hasExtra(Intent.EXTRA_REFERRER_NAME)) return false
+      val from = a.referrer?.host
+      // Our own assistant session (JarvisVoice) opens Jarvis too: Android reports this package then.
+      if (from !in ASSIST_FROM && from != a.packageName) { Log.w("Jarvis", "ASSIST ignored from $from"); return false }
+      return true
+    }
+  }
+
+  private val context: Context
+    get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+
+  private var assistTaken = false
+
+  /** A random secret, made once, kept where only this app and adb can read it. */
+  private fun probeToken(): String? = try {
+    val f = File(context.getExternalFilesDir(null) ?: return null, "probe-token")
+    if (!f.exists()) f.writeText(java.util.UUID.randomUUID().toString().replace("-", ""))
+    f.readText().trim().ifBlank { null }
+  } catch (_: Exception) { null }
+
+  private fun newProbeToken() { try { File(context.getExternalFilesDir(null) ?: return, "probe-token").writeText(java.util.UUID.randomUUID().toString().replace("-", "")) } catch (_: Exception) {} }
+
+  private val prefs get() = context.getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+
+  override fun definition() = ModuleDefinition {
+    Name("JarvisNative")
+
+    // Assistant launches (long press on power, assistant gesture): "onAssist" when Jarvis is
+    // already open, takeAssist() once for the launch that started it.
+    Events("onAssist")
+    OnNewIntent { intent ->
+      // getReferrer() reads the activity's current intent first, and React Native does not replace it
+      // on a new intent: an app could leave a forged EXTRA_REFERRER there with one launch and pass
+      // every later check. The new intent becomes the activity's intent, then it is judged.
+      val a = appContext.currentActivity
+      if (intent.action == Intent.ACTION_ASSIST) {
+        a?.intent = intent
+        if (trustedAssist(a, intent)) sendEvent("onAssist", mapOf<String, Any>())
+        a?.intent = Intent(Intent.ACTION_MAIN)
+      }
+    }
+    Function("takeAssist") {
+      val a = appContext.currentActivity
+      val i = a?.intent
+      // A task started by an assistant launch keeps that intent: reopening it from Recents (or after
+      // Android killed the process) must not start listening again.
+      // A restore after Android killed the process keeps the old intent and no history flag: the
+      // saved state tells it apart (MainActivity sets `restored`).
+      val fromHistory = (i?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+      val assist = !fromHistory && !restored && trustedAssist(a, i)
+      // Whatever it was, the launch intent is used once: a forged referrer must not stay behind.
+      if (i?.action == Intent.ACTION_ASSIST) a?.intent = Intent(Intent.ACTION_MAIN)
+      if (assist && !assistTaken) {
+        assistTaken = true
+        true
+      } else false
+    }
+
+    // Launch arguments, so the Mac can start a scripted probe. The activity is exported (launcher,
+    // assistant), so any app could add an `args` extra: they count only with --token=<the secret in
+    // Android/data/com.thomasblc.jarvis/files/probe-token>, a folder adb reads and other apps cannot.
+    //   T=$(adb shell cat /sdcard/Android/data/com.thomasblc.jarvis/files/probe-token)
+    //   adb shell am start -n com.thomasblc.jarvis/.MainActivity --es args "'--token=$T --probe'"
+    Function("launchArgs") {
+      val intent = appContext.currentActivity?.intent
+      val given = intent?.getStringExtra("args")?.split(Regex("\\s+"))?.filter { it.isNotBlank() } ?: emptyList()
+      // Android 10 lets old apps with storage access read Android/data: no launch args there.
+      val token = if (Build.VERSION.SDK_INT >= 30) probeToken() else null
+      // Android recreates a killed activity from its first intent: the probe it carried must not run
+      // again (seen 2026-11-18: a probe replayed in the middle of a test). So a token works once, and
+      // never for a restored or Recents launch.
+      val fromHistory = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+      if (token != null && !restored && !fromHistory && given.contains("--token=$token")) {
+        newProbeToken()
+        given.filter { !it.startsWith("--token=") }
+      } else emptyList()
+    }
+
+    // One line to logcat (tag Jarvis) and to files/jarvis.log, which the Mac reads with
+    // `adb exec-out run-as com.thomasblc.jarvis cat files/jarvis.log`.
+    Function("log") { line: String ->
+      Log.i("Jarvis", line)
+      try {
+        val f = File(context.filesDir, "jarvis.log")
+        // Capped at 1 MB: the previous MB is kept as jarvis.log.1, older lines are dropped.
+        if (f.length() > 1_000_000) f.renameTo(File(context.filesDir, "jarvis.log.1"))
+        File(context.filesDir, "jarvis.log").appendText("${Instant.now()} $line\n")
+      } catch (_: Exception) {}
+    }
+
+    // footprintMB: the app's proportional set size (what the low-memory killer weighs).
+    // availableMB: what the system still has before it starts killing apps (availMem - threshold).
+    Function("memory") {
+      val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+      val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+      mapOf(
+        "footprintMB" to Debug.getPss() / 1024.0,
+        "availableMB" to (mi.availMem - mi.threshold).coerceAtLeast(0L) / 1_048_576.0,
+        "totalMB" to mi.totalMem / 1_048_576.0
+      )
+    }
+
+    // Android: the app's folder that adb can write to (tests push pictures there). iOS: none.
+    // ---- calendar and contacts (JarvisPim): reads straight away, writes after the user's yes ----
+    AsyncFunction("calendars") { JarvisPim.calendars(context) }
+    AsyncFunction("testCalendar") { JarvisPim.testCalendar(context) }
+    AsyncFunction("calEvents") { from: Double, to: Double, only: Double? -> JarvisPim.events(context, from.toLong(), to.toLong(), only?.toLong()) }
+    AsyncFunction("calEvent") { id: Double -> JarvisPim.event(context, id.toLong()) }
+    AsyncFunction("calCreate") { a: Map<String, Any?> ->
+      JarvisPim.create(context, (a["calendarId"] as Number).toLong(), a["title"] as String, (a["start"] as Number).toLong(), (a["end"] as Number).toLong(), a["place"] as String?, a["notes"] as String?).toDouble()
+    }
+    AsyncFunction("calUpdate") { a: Map<String, Any?> ->
+      JarvisPim.update(context, (a["eventId"] as Number).toLong(), (a["instanceStart"] as Number).toLong(), a["recurring"] == true, a["title"] as String?,
+        (a["start"] as Number?)?.toLong(), (a["end"] as Number?)?.toLong(), a["place"] as String?).toDouble()
+    }
+    AsyncFunction("calCancel") { a: Map<String, Any?> -> JarvisPim.cancel(context, (a["eventId"] as Number).toLong(), (a["instanceStart"] as Number).toLong(), a["recurring"] == true) }
+    AsyncFunction("contactRead") { id: Double -> JarvisPim.contact(context, id.toLong()) }
+    AsyncFunction("contactSave") { a: Map<String, Any?> ->
+      JarvisPim.saveContact(context, (a["contactId"] as Number?)?.toLong(), a["name"] as String?, a["phone"] as String?, a["email"] as String?, a["address"] as String?,
+        a["birthday"] as String?, a["nickname"] as String?, a["company"] as String?, a["replace"] == true, a["local"] == true,
+        ((a["old"] as? Map<*, *>) ?: emptyMap<String, Any?>()).entries.associate { (k, v) -> k.toString() to (v as? String) }).toDouble()
+    }
+    AsyncFunction("contactDelete") { id: Double -> JarvisPim.deleteContact(context, id.toLong()) }
+
+    Function("lastExit") {
+      if (Build.VERSION.SDK_INT < 30) return@Function null
+      val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+      val e = am.getHistoricalProcessExitReasons(context.packageName, 0, 1).firstOrNull() ?: return@Function null
+      mapOf("reason" to e.reason, "importance" to e.importance, "at" to e.timestamp, "crash" to (e.reason == android.app.ApplicationExitInfo.REASON_CRASH || e.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE || e.reason == android.app.ApplicationExitInfo.REASON_ANR))
+    }
+    Function("externalDir") { context.getExternalFilesDir(null)?.absolutePath }
+
+    // The screen the user was on when they called the assistant (JarvisVoice), if it is recent.
+    Function("screenshot") {
+      val f = JarvisVoiceSession.file(context)
+      if (f.exists() && System.currentTimeMillis() - f.lastModified() < JarvisVoiceSession.FRESH_MS) f.absolutePath else { f.delete(); null }
+    }
+    Function("dropScreenshot") { JarvisVoiceSession.file(context).delete() }
+
+    // The chip: Qualcomm phones have an Adreno GPU (fast OpenCL in llama.cpp); others (MediaTek,
+    // Exynos, Tensor) have a Mali GPU, where Vulkan measured 5x slower than the CPU for BotPsy.
+    Function("soc") {
+      mapOf("maker" to (if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else Build.HARDWARE), "model" to (if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.BOARD), "cores" to Runtime.getRuntime().availableProcessors())
+    }
+
+    // System bars, in dp. Android draws the app edge to edge (RN's SafeAreaView does nothing here),
+    // so the screen pads itself by these.
+    Function("insets") {
+      val root = appContext.currentActivity?.window?.decorView?.rootWindowInsets
+      val d = context.resources.displayMetrics.density
+      var top = 0; var bottom = 0
+      if (root != null) {
+        if (Build.VERSION.SDK_INT >= 30) {
+          val i = root.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+          top = i.top; bottom = i.bottom
+        } else { @Suppress("DEPRECATION") run { top = root.systemWindowInsetTop; bottom = root.systemWindowInsetBottom } }
+      }
+      mapOf("top" to top / d, "bottom" to bottom / d)
+    }
+
+    // Small persisted state. commit() writes before it returns, so a crash marker survives a kill.
+    Function("getState") { key: String -> prefs.getString("jarvis.$key", null) }
+    Function("setState") { key: String, value: String? ->
+      val e = prefs.edit()
+      if (value != null) e.putString("jarvis.$key", value) else e.remove("jarvis.$key")
+      e.commit()
+    }
+
+    // SDXS runs on Apple's Neural Engine only: not on Android (yet).
+    AsyncFunction("imageLoad") { _: String, _: String, _: String -> "Pictures are not available on Android yet." }
+    AsyncFunction("imageUnload") { -> }
+    AsyncFunction("imageGenerate") { _: String, _: Long, _: String -> mapOf("error" to "Pictures are not available on Android yet.") }
+
+    // A route without Apple Maps: places from the phone's geocoder (OpenStreetMap's Photon when it
+    // has nothing), the route from OpenStreetMap's public routers, the map picture drawn here.
+    AsyncFunction("route") { to: String, mode: String, fromQuery: String?, fromLat: Double?, fromLon: Double?, mapPath: String?, promise: Promise ->
+      thread(name = "jarvis-route") {
+        try { promise.resolve(route(to, mode, fromQuery, fromLat, fromLon, mapPath)) }
+        catch (e: Exception) { promise.resolve(mapOf("error" to (e.message ?: "No route found."))) }
+      }
+    }
+
+    // ---- Android only -------------------------------------------------------------------------
+
+    // Sends an SMS from this phone (after the user's yes in Jarvis). Resolves "sent" or an error.
+    AsyncFunction("sendSms") { phone: String, text: String, promise: Promise ->
+      sendSms(phone, text, promise)
+    }
+
+    // The latest SMS, newest first: [{ from, address, text, at, read, outgoing }].
+    AsyncFunction("readSms") { limit: Int, unreadOnly: Boolean ->
+      readSms(limit, unreadOnly)
+    }
+
+    // Messages of other apps, kept from their notifications (JarvisNotifications), oldest first:
+    // [{ app, chat, group, sender, text, at }]. Needs notification access (one switch).
+    Function("notificationAccess") {
+      val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+      nm.isNotificationListenerAccessGranted(android.content.ComponentName(context, JarvisNotifications::class.java))
+    }
+    Function("openNotificationAccess") {
+      val cn = android.content.ComponentName(context, JarvisNotifications::class.java)
+      val i = if (Build.VERSION.SDK_INT >= 30)
+        Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(android.provider.Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, cn.flattenToString())
+      else Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+      // Some makers drop the per-app screen: the list of apps then.
+      try { context.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+      catch (_: Exception) { context.startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+    AsyncFunction("readNotifications") { limit: Int ->
+      val all = JarvisNotifications.read(context)
+      (maxOf(0, all.length() - limit.coerceIn(1, 300)) until all.length()).map { i ->
+        val o = all.getJSONObject(i)
+        mapOf("app" to o.optString("app"), "chat" to o.optString("chat"), "group" to o.optBoolean("group"),
+          "sender" to o.optString("sender"), "text" to o.optString("text"), "at" to o.optLong("at").toDouble(), "mine" to o.optBoolean("mine"), "read" to o.optBoolean("read"))
+      }
+    }
+
+    // WhatsApp without touching WhatsApp: the chat opens with the text written and JarvisSender presses
+    // Send, then Jarvis comes back. Resolves "sent"; "opened" when the sender switch is off (one tap left).
+    Function("senderReady") { JarvisSender.connected() }
+    Function("openSenderSettings") {
+      context.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+    AsyncFunction("sendWhatsApp") { phone: String, text: String, promise: Promise ->
+      // WhatsApp wants the international number: an address-book number in national form
+      // ("(415) 555-1234") would otherwise reach a stranger in another country.
+      val e164 = international(phone) ?: run { promise.resolve("error: the number $phone has no country code and the phone's country is unknown"); return@AsyncFunction }
+      val open = Intent(Intent.ACTION_VIEW, Uri.parse("whatsapp://send?phone=${e164.drop(1)}&text=${Uri.encode(text)}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      // Only WhatsApp itself: another app registering whatsapp:// must not receive the text and number.
+      val wa = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull { p -> try { context.packageManager.getPackageInfo(p, 0); true } catch (_: Exception) { false } }
+        ?: run { promise.resolve("error: WhatsApp is not installed"); return@AsyncFunction }
+      open.setPackage(wa)
+      if (!JarvisSender.connected()) {
+        try { context.startActivity(open); promise.resolve("opened") } catch (e: Exception) { promise.resolve("error ${e.message}") }
+        return@AsyncFunction
+      }
+      try { context.startActivity(open) } catch (e: Exception) { promise.resolve("error ${e.message}"); return@AsyncFunction }
+      // Armed only once the chat is opening, and only for exactly this text.
+      JarvisSender.arm(text) { result ->
+        if (result == "sent") {
+          android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+              context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            }
+          }, 700)
+        }
+        promise.resolve(result)
+      }
+    }
+  }
+
+  /** "+<country><number>", from an international number or a national one plus the SIM's country. */
+  private fun international(phone: String): String? {
+    val p = phone.trim()
+    if (p.startsWith("+")) return "+" + p.filter { it.isDigit() }
+    if (p.startsWith("00")) return "+" + p.filter { it.isDigit() }.drop(2)
+    val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
+    val iso = (tm.simCountryIso?.ifBlank { null } ?: tm.networkCountryIso?.ifBlank { null })?.uppercase(Locale.ROOT) ?: return null
+    return android.telephony.PhoneNumberUtils.formatNumberToE164(p, iso)
+  }
+
+  // ---- SMS --------------------------------------------------------------------------------------
+
+  private fun sendSms(phone: String, text: String, promise: Promise) {
+    val sms = if (Build.VERSION.SDK_INT >= 31) context.getSystemService(SmsManager::class.java) else @Suppress("DEPRECATION") SmsManager.getDefault()
+    val parts = sms.divideMessage(text)
+    val action = "com.thomasblc.jarvis.SMS_SENT.${System.nanoTime()}"
+    var left = parts.size
+    var failed: Int? = null
+    val receiver = object : BroadcastReceiver() {
+      override fun onReceive(c: Context, i: Intent) {
+        if (resultCode != android.app.Activity.RESULT_OK) failed = resultCode
+        left -= 1
+        if (left == 0) {
+          try { context.unregisterReceiver(this) } catch (_: Exception) {}
+          if (failed == null) promise.resolve("sent") else promise.resolve("error $failed")
+        }
+      }
+    }
+    val filter = IntentFilter(action)
+    if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+    else context.registerReceiver(receiver, filter)
+    val sent = ArrayList((0 until parts.size).map {
+      PendingIntent.getBroadcast(context, it, Intent(action).setPackage(context.packageName), PendingIntent.FLAG_IMMUTABLE)
+    })
+    try {
+      sms.sendMultipartTextMessage(phone, null, parts, sent, null)
+    } catch (e: Exception) {
+      try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+      promise.resolve("error ${e.message}")
+    }
+  }
+
+  private fun readSms(limit: Int, unreadOnly: Boolean): List<Map<String, Any?>> {
+    val out = mutableListOf<Map<String, Any?>>()
+    // Received and sent only: drafts, outbox, failed and queued rows are not messages anyone read.
+    val where = if (unreadOnly) "${Telephony.Sms.READ} = 0 AND ${Telephony.Sms.TYPE} = ${Telephony.Sms.MESSAGE_TYPE_INBOX}"
+      else "${Telephony.Sms.TYPE} IN (${Telephony.Sms.MESSAGE_TYPE_INBOX}, ${Telephony.Sms.MESSAGE_TYPE_SENT})"
+    context.contentResolver.query(
+      Telephony.Sms.CONTENT_URI,
+      arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.READ, Telephony.Sms.TYPE),
+      where, null, "${Telephony.Sms.DATE} DESC"
+    )?.use { c ->
+      while (c.moveToNext() && out.size < limit.coerceIn(1, 200)) {
+        out += mapOf(
+          "address" to c.getString(0),
+          "text" to c.getString(1),
+          "at" to c.getLong(2).toDouble(),
+          "read" to (c.getInt(3) == 1),
+          "outgoing" to (c.getInt(4) == Telephony.Sms.MESSAGE_TYPE_SENT)
+        )
+      }
+    }
+    return out
+  }
+
+  // ---- routes -----------------------------------------------------------------------------------
+
+  private data class Place(val name: String, val street: String?, val town: String?, val region: String?, val country: String?, val lat: Double, val lon: Double, val kind: String? = null)
+
+  private fun words(t: String): Set<String> =
+    Normalizer.normalize(t, Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT)
+      .split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 && it !in FILLER }.toSet()
+
+  // Words that say "near me", not what to look for.
+  private val FILLER = setOf("the", "nearest", "closest", "near", "nearby", "around", "here", "from", "and", "with", "for", "plus", "proche", "pres", "les", "des", "une", "aux", "ici", "moi", "autour")
+  private fun nearby(q: String) = Regex("\\b(nearest|closest|near me|nearby|around here|plus proche|pres d|autour)", RegexOption.IGNORE_CASE).containsMatchIn(Normalizer.normalize(q, Normalizer.Form.NFD).replace(Regex("\\p{M}+"), ""))
+
+  private fun dist(aLat: Double, aLon: Double, bLat: Double, bLon: Double): Double {
+    val r = FloatArray(1); Location.distanceBetween(aLat, aLon, bLat, bLon, r); return r[0].toDouble()
+  }
+
+  private fun fromAddress(a: Address, q: String) = Place(
+    name = a.featureName?.takeIf { it.isNotBlank() && !it.all { ch -> ch.isDigit() } } ?: q,
+    street = listOfNotNull(a.thoroughfare, a.subThoroughfare).joinToString(" ").ifBlank { null },
+    town = a.locality ?: a.subAdminArea, region = a.adminArea, country = a.countryName,
+    lat = a.latitude, lon = a.longitude
+  )
+
+  @Suppress("DEPRECATION")
+  private fun geocoder(q: String, near: Pair<Double, Double>?, radiusM: Double?): List<Place> {
+    if (!Geocoder.isPresent()) return emptyList()
+    val g = Geocoder(context, Locale.getDefault())
+    return try {
+      val found = if (near != null && radiusM != null) {
+        val dLat = radiusM / 111_000.0
+        val dLon = radiusM / (111_000.0 * kotlin.math.cos(Math.toRadians(near.first)))
+        g.getFromLocationName(q, 8, near.first - dLat, near.second - dLon, near.first + dLat, near.second + dLon)
+      } else g.getFromLocationName(q, 8)
+      (found ?: emptyList()).map { fromAddress(it, q) }
+    } catch (_: Exception) { emptyList() }
+  }
+
+  // OpenStreetMap's Photon (komoot): free, no key. With a radius, only places inside that box (the
+  // only way "nearest pharmacy" finds one in town: a position bias alone returned Toronto first).
+  private fun photon(q: String, near: Pair<Double, Double>?, radiusM: Double? = null): List<Place> {
+    var bias = near?.let { "&lat=${it.first}&lon=${it.second}" } ?: ""
+    if (near != null && radiusM != null) {
+      val dLat = radiusM / 111_000.0
+      val dLon = radiusM / (111_000.0 * kotlin.math.cos(Math.toRadians(near.first)))
+      bias += "&bbox=${near.second - dLon},${near.first - dLat},${near.second + dLon},${near.first + dLat}"
+    }
+    val j = getJson("https://photon.komoot.io/api/?limit=8&q=${URLEncoder.encode(q, "UTF-8")}$bias") ?: return emptyList()
+    val fs = j.optJSONArray("features") ?: return emptyList()
+    return (0 until fs.length()).mapNotNull { i ->
+      val f = fs.getJSONObject(i)
+      val p = f.optJSONObject("properties") ?: return@mapNotNull null
+      val c = f.optJSONObject("geometry")?.optJSONArray("coordinates") ?: return@mapNotNull null
+      Place(
+        name = p.optString("name").ifBlank { q },
+        street = listOf(p.optString("street"), p.optString("housenumber")).filter { it.isNotBlank() }.joinToString(" ").ifBlank { null },
+        town = p.optString("city").ifBlank { p.optString("county") }.ifBlank { null },
+        region = p.optString("state").ifBlank { null },
+        country = p.optString("country").ifBlank { null },
+        lat = c.getDouble(1), lon = c.getDouble(0),
+        // What OpenStreetMap says it is ("amenity pharmacy"): a pharmacy named after its owner, in
+        // Greek, still answers "the nearest pharmacy".
+        kind = listOf(p.optString("osm_key"), p.optString("osm_value")).filter { it.isNotBlank() }.joinToString(" ").ifBlank { null }
+      )
+    }
+  }
+
+  // Candidates from near the start (widening) and from anywhere; the one whose name shares the
+  // most words with the request wins (a town word counts double), then the closest. Same rule as iOS.
+  private fun find(q: String, origin: Pair<Double, Double>?): Place? {
+    val items = mutableListOf<Place>()
+    // Near the start first, widening. A request in words ("nearest pharmacy", "la gare la plus
+    // proche") rarely matches a place name whole: then each of its words is tried on its own,
+    // longest first, and what exists around the start wins.
+    val tries = listOf(q) + words(q).sortedByDescending { it.length }
+    val want = words(q)
+    fun score(p: Place): Int {
+      val named = want.intersect(words(listOfNotNull(p.name, p.street, p.kind).joinToString(" "))).size
+      val town = want.intersect(words(listOfNotNull(p.town, p.region, p.country).joinToString(" "))).size
+      return named + 2 * town
+    }
+    // "The nearest X" means near, and an X: a place within 80 km that matches no word of the request
+    // (seen: "la gare la plus proche" gave a shop in France) is no answer, and the search goes on
+    // wider. Nothing at all: say so.
+    val nearOnly = origin != null && nearby(q)
+    if (origin != null) search@ for (m in listOf(3_000.0, 15_000.0, 80_000.0)) {
+      for (t in tries) {
+        val near = (photon(t, origin, m) + (if (t == q) geocoder(q, origin, m) else emptyList())).filter { dist(origin.first, origin.second, it.lat, it.lon) <= m * 1.5 && (!nearOnly || score(it) > 0) }
+        if (near.isNotEmpty()) { items += near; break@search }
+      }
+    }
+    if (nearOnly) {
+      if (items.isEmpty()) return null
+    } else {
+      items += geocoder(q, null, null)
+      items += photon(q, origin)
+    }
+    if (items.isEmpty()) return null
+    fun d(p: Place) = origin?.let { dist(it.first, it.second, p.lat, p.lon) } ?: 0.0
+    return items.sortedWith(compareByDescending<Place> { score(it) }.thenBy { d(it) }).first()
+  }
+
+  private fun route(to: String, mode: String, fromQuery: String?, fromLat: Double?, fromLon: Double?, mapPath: String?): Map<String, Any?> {
+    var origin: Pair<Double, Double>? = if (fromLat != null && fromLon != null) fromLat to fromLon else null
+    var fromName = ""
+    if (!fromQuery.isNullOrBlank()) {
+      val s = find(fromQuery, origin) ?: return mapOf("error" to "No place called \"$fromQuery\" was found.")
+      origin = s.lat to s.lon
+      fromName = s.name
+    }
+    val start = origin ?: return mapOf("error" to "Where the phone is is not known.")
+    val dest = find(to, start) ?: return mapOf("error" to if (nearby(to)) "Nothing like \"$to\" was found within 80 km. Tell the user." else "No place called \"$to\" was found.")
+    val out = mutableMapOf<String, Any?>(
+      "name" to dest.name,
+      "address" to listOfNotNull(dest.street, dest.town, dest.country).joinToString(", "),
+      "city" to (dest.town ?: ""),
+      "lat" to dest.lat, "lon" to dest.lon,
+      "from" to fromName,
+      "source" to "OpenStreetMap"
+    )
+    if (mode == "transit") {
+      // No free public transport router: the card opens Google Maps for times.
+      out["error"] = "Public transport times are not available in Jarvis on Android."
+      return out
+    }
+    val walking = mode == "walking"
+    val base = if (walking) "https://routing.openstreetmap.de/routed-foot/route/v1/driving" else "https://router.project-osrm.org/route/v1/driving"
+    val j = getJson("$base/${start.second},${start.first};${dest.lon},${dest.lat}?overview=full&geometries=geojson")
+    val r = j?.optJSONArray("routes")?.optJSONObject(0)
+    if (r == null) { out["error"] = "No route found."; return out }
+    out["minutes"] = (r.getDouble("duration") / 60).roundToInt()
+    out["km"] = (r.getDouble("distance") / 100).roundToInt() / 10.0
+    val cs = r.optJSONObject("geometry")?.optJSONArray("coordinates")
+    val line = if (cs == null) emptyList() else (0 until cs.length()).map { cs.getJSONArray(it).let { p -> p.getDouble(1) to p.getDouble(0) } }
+    if (mapPath != null && line.size > 1) {
+      try { snapshot(line, mapPath); out["map"] = mapPath } catch (e: Exception) { Log.w("Jarvis", "map failed: ${e.message}") }
+    }
+    return out
+  }
+
+  // ---- map picture: OpenStreetMap tiles darkened to the app, route in QVAC acqua, 2:1 ------------
+  // CARTO's free dark tiles answer "API KEY REQUIRED" since 2026-11. tile.openstreetmap.org needs a
+  // real User-Agent and the attribution on the picture; one route is about 15 tiles.
+
+  private fun snapshot(line: List<Pair<Double, Double>>, path: String) {
+    val w = 1280; val h = 640
+    fun x(lon: Double, z: Int) = (lon + 180) / 360 * 256 * (1 shl z)
+    fun y(lat: Double, z: Int): Double { val r = Math.toRadians(lat); return (1 - ln(tan(r) + 1 / kotlin.math.cos(r)) / PI) / 2 * 256 * (1 shl z) }
+    val minLat = line.minOf { it.first }; val maxLat = line.maxOf { it.first }
+    val minLon = line.minOf { it.second }; val maxLon = line.maxOf { it.second }
+    // The largest zoom where the route plus margins fits.
+    var z = 17
+    while (z > 2) {
+      val bw = x(maxLon, z) - x(minLon, z); val bh = y(minLat, z) - y(maxLat, z)
+      if (bw * 1.3 <= w && bh * 1.5 <= h) break
+      z--
+    }
+    val cx = (x(minLon, z) + x(maxLon, z)) / 2; val cy = (y(minLat, z) + y(maxLat, z)) / 2
+    val left = cx - w / 2; val top = cy - h / 2
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val cv = Canvas(bmp)
+    cv.drawColor(Color.rgb(0x0d, 0x11, 0x0f))
+    val n = 1 shl z
+    // Light map to dark: grey from the luminance, inverted and dimmed, a touch of green like the app.
+    val lum = floatArrayOf(-0.33f, -0.64f, -0.13f)
+    val dark = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix(floatArrayOf(
+      lum[0], lum[1], lum[2], 0f, 275f,
+      lum[0], lum[1], lum[2], 0f, 282f,
+      lum[0], lum[1], lum[2], 0f, 278f,
+      0f, 0f, 0f, 1f, 0f))) }
+    for (tx in floor(left / 256).toInt()..floor((left + w) / 256).toInt()) for (ty in floor(top / 256).toInt()..floor((top + h) / 256).toInt()) {
+      if (ty < 0 || ty >= n) continue
+      val wx = ((tx % n) + n) % n
+      val bytes = getBytes("https://tile.openstreetmap.org/$z/$wx/$ty.png") ?: continue
+      val tile = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: continue
+      val dst = android.graphics.RectF((tx * 256 - left).toFloat(), (ty * 256 - top).toFloat(), (tx * 256 - left + 256).toFloat(), (ty * 256 - top + 256).toFloat())
+      cv.drawBitmap(tile, null, dst, dark)
+    }
+    // Required by OpenStreetMap's tile policy.
+    cv.drawText("© OpenStreetMap contributors", w - 12f, h - 12f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(0x9a, 0xa5, 0x9d); textSize = 20f; textAlign = Paint.Align.RIGHT })
+    val acqua = Color.rgb(0x16, 0xE3, 0xC1)
+    val p = Path()
+    line.forEachIndexed { i, (la, lo) -> val px = (x(lo, z) - left).toFloat(); val py = (y(la, z) - top).toFloat(); if (i == 0) p.moveTo(px, py) else p.lineTo(px, py) }
+    cv.drawPath(p, Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 10f; color = acqua; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND })
+    for ((pt, c) in listOf(line.first() to Color.WHITE, line.last() to acqua)) {
+      val px = (x(pt.second, z) - left).toFloat(); val py = (y(pt.first, z) - top).toFloat()
+      cv.drawCircle(px, py, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = c })
+      cv.drawCircle(px, py, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 4f; color = Color.BLACK })
+    }
+    File(path).parentFile?.mkdirs()
+    FileOutputStream(path).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    bmp.recycle()
+  }
+
+  // ---- HTTP -------------------------------------------------------------------------------------
+
+  private fun getBytes(url: String): ByteArray? = try {
+    val c = URL(url).openConnection() as HttpURLConnection
+    c.setRequestProperty("User-Agent", "qvac-jarvis-prototype/0.1 (local assistant)")
+    c.connectTimeout = 6000; c.readTimeout = 8000
+    if (c.responseCode == 200) c.inputStream.use { it.readBytes() } else null
+  } catch (_: Exception) { null }
+
+  private fun getJson(url: String): JSONObject? = getBytes(url)?.let { try { JSONObject(String(it)) } catch (_: Exception) { null } }
+}

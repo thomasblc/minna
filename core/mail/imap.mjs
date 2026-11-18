@@ -1,0 +1,148 @@
+// A minimal IMAP client (RFC 9051 subset) over TLS: log in, pick a mailbox, search, fetch messages.
+// No dependency: Node's TLS on the Mac, bare-tls in the phone's Bare worker (see sockets.mjs).
+import { sockets } from './sockets.mjs'
+
+// A quoted string. A line break inside would end the command and start another one: never allowed.
+const q = (s) => `"${String(s).replace(/[\r\n\0]+/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+
+export class Imap {
+  constructor ({ host, port = 993, timeout = 20000 }) {
+    this.host = host; this.port = port; this.timeout = timeout
+    this.buf = Buffer.alloc(0); this.parts = []; this.literal = 0
+    this.tag = 0; this.pending = null; this.untagged = []; this.greeting = null
+    this.caps = new Set()
+  }
+
+  open () {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.sock?.destroy(); reject(new Error(`No answer from ${this.host}`)) }, this.timeout)
+      this.sock = sockets.tls.connect({ host: this.host, port: this.port, servername: this.host }, () => {})
+      this.sock.on('data', (d) => { this.buf = Buffer.concat([this.buf, d]); this.pump() })
+      this.sock.on('error', (e) => { clearTimeout(timer); (this.pending?.reject || reject)(e) })
+      this.sock.on('close', () => { if (this.pending) this.pending.reject(new Error('The mail server closed the connection')) })
+      this.greeting = () => { clearTimeout(timer); resolve() }
+    })
+  }
+
+  /** Split the stream into responses; a {n} at the end of a line is followed by n raw bytes. */
+  pump () {
+    for (;;) {
+      if (this.literal > 0) {
+        if (this.buf.length < this.literal) return
+        this.parts.push(this.buf.subarray(0, this.literal))
+        this.buf = this.buf.subarray(this.literal); this.literal = 0
+        continue
+      }
+      const i = this.buf.indexOf('\r\n')
+      if (i < 0) return
+      const line = this.buf.subarray(0, i).toString('utf8'); this.buf = this.buf.subarray(i + 2)
+      const m = /\{(\d+)\}$/.exec(line)
+      if (m) { this.parts.push(line.slice(0, m.index)); this.literal = Number(m[1]); continue }
+      this.parts.push(line)
+      const resp = this.parts; this.parts = []
+      this.dispatch(resp)
+    }
+  }
+
+  dispatch (resp) {
+    const head = typeof resp[0] === 'string' ? resp[0] : ''
+    if (this.greeting) { const g = this.greeting; this.greeting = null; if (/^\* (OK|PREAUTH)/i.test(head)) { this.caps = capsOf(head); g() } return }
+    if (!this.pending) return
+    // "+ ...": the server is ready for the bytes of a literal we announced.
+    if (head.startsWith('+') && this.pending.cont) { const go = this.pending.cont; this.pending.cont = null; go(); return }
+    if (head.startsWith(`${this.pending.tag} `)) {
+      const p = this.pending; this.pending = null; clearTimeout(p.timer)
+      const status = head.split(' ')[1]
+      if (/^OK$/i.test(status)) p.resolve(this.untagged.splice(0)); else { this.untagged = []; p.reject(new Error(head.slice(p.tag.length + 1).replace(/^(NO|BAD)\s*/i, '').trim() || 'IMAP error')) }
+    } else if (head.startsWith('*')) this.untagged.push(resp)
+  }
+
+  /**
+   * Run one command; resolves with its untagged responses (each an array of strings and Buffers).
+   * `parts`: text, or an array of text and Buffers; each Buffer is sent as a literal ({n} then the
+   * bytes once the server says "+"), which is how UTF-8 text such as "Sézane" goes in a search.
+   */
+  cmd (parts) {
+    if (this.pending) return Promise.reject(new Error('one command at a time'))
+    const tag = `J${++this.tag}`
+    const list = Array.isArray(parts) ? parts : [parts]
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending = null; reject(new Error('The mail server did not answer in time')) }, this.timeout)
+      this.pending = { tag, resolve, reject, timer, cont: null }
+      const send = async () => {
+        let line = `${tag} `
+        for (const p of list) {
+          if (!Buffer.isBuffer(p)) { line += p; continue }
+          this.sock.write(`${line}{${p.length}}\r\n`); line = ''
+          await new Promise((go) => { if (this.pending) this.pending.cont = go })
+          this.sock.write(p)
+        }
+        this.sock.write(`${line}\r\n`)
+      }
+      send().catch(reject)
+    })
+  }
+
+  async login (user, pass) {
+    const r = await this.cmd(`LOGIN ${q(user)} ${q(pass)}`).catch((e) => { throw Object.assign(new Error(/AUTHENTICATIONFAILED|Invalid credentials|LOGIN failed/i.test(e.message) ? 'The address or the app password is not accepted' : e.message), { code: 'AUTH' }) })
+    void r
+    this.caps = capsOf((await this.cmd('CAPABILITY')).map((x) => x.filter((y) => typeof y === 'string').join(' ')).join(' '))
+  }
+
+  /** Mailboxes with their special use (\Sent, \Drafts...). */
+  async list () {
+    const out = []
+    for (const r of await this.cmd('LIST "" "*"')) {
+      const line = r.map((x) => (typeof x === 'string' ? x : x.toString('utf8'))).join('')
+      const m = /^\* LIST \(([^)]*)\) (?:"[^"]*"|NIL) (.+)$/i.exec(line)
+      if (m) out.push({ flags: m[1], name: m[2].replace(/^"|"$/g, '').replace(/\\"/g, '"') })
+    }
+    return out
+  }
+
+  async select (box = 'INBOX') {
+    const r = await this.cmd(`EXAMINE ${q(box)}`) // read-only: looking never marks mail as read
+    const exists = r.map((x) => /^\* (\d+) EXISTS/i.exec(x[0] || '')).find(Boolean)
+    return { exists: exists ? Number(exists[1]) : 0 }
+  }
+
+  /** UIDs matching an IMAP search (e.g. 'UNSEEN', 'FROM "a@b.c"', or parts with UTF-8 literals), oldest first. */
+  async search (criteria) {
+    const r = await this.cmd(Array.isArray(criteria) ? ['UID SEARCH CHARSET UTF-8 ', ...criteria] : `UID SEARCH ${criteria}`)
+    return r.flatMap((x) => /^\* SEARCH ?(.*)$/i.exec(x[0] || '')?.[1]?.trim().split(/\s+/).filter(Boolean).map(Number) || [])
+  }
+
+  /** Gmail's own search syntax when the server has it ("from:paul newer_than:7d"). */
+  get gmail () { return this.caps.has('X-GM-EXT-1') }
+
+  /** { uid, seen, date, raw } for each UID: the first `bytes` of the whole message. */
+  async fetch (uids, bytes = 65536) {
+    if (!uids.length) return []
+    const r = await this.cmd(`UID FETCH ${uids.join(',')} (UID FLAGS INTERNALDATE BODY.PEEK[]<0.${bytes}>)`)
+    const out = []
+    for (const parts of r) {
+      const text = parts.filter((x) => typeof x === 'string').join(' ')
+      const uid = /UID (\d+)/i.exec(text)?.[1]
+      const raw = parts.find((x) => Buffer.isBuffer(x))
+      if (!uid || !raw) continue
+      out.push({ uid: Number(uid), seen: /\\Seen/i.test(/FLAGS \(([^)]*)\)/i.exec(text)?.[1] || ''), date: new Date(/INTERNALDATE "([^"]+)"/i.exec(text)?.[1] || 0), raw })
+    }
+    return out
+  }
+
+  logout () { try { this.sock.write(`J${++this.tag} LOGOUT\r\n`); this.sock.end() } catch {} }
+}
+
+function capsOf (line) {
+  const m = /CAPABILITY ([^\]]*)/i.exec(line)
+  return new Set((m ? m[1] : '').trim().split(/\s+/).map((c) => c.toUpperCase()))
+}
+
+/** Open, log in, run `fn`, always log out. */
+export async function withImap ({ host, port, user, pass, timeout }, fn) {
+  const c = new Imap({ host, port, timeout })
+  await c.open()
+  try { await c.login(user, pass); return await fn(c) } finally { c.logout() }
+}
+
+export { q as quote }

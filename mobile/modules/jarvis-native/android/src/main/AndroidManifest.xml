@@ -1,0 +1,49 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- Messages of other apps, from their notifications (read_messages). Turned on by the user. -->
+    <service
+      android:name="expo.modules.jarvisnative.JarvisNotifications"
+      android:label="@string/jarvis_messages_label"
+      android:exported="true"
+      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+      <intent-filter>
+        <action android:name="android.service.notification.NotificationListenerService" />
+      </intent-filter>
+    </service>
+    <!-- Presses Send in WhatsApp for a message the user confirmed in Jarvis. Turned on by the user. -->
+    <service
+      android:name="expo.modules.jarvisnative.JarvisSender"
+      android:label="@string/jarvis_sender_label"
+      android:exported="true"
+      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+      <intent-filter>
+        <action android:name="android.accessibilityservice.AccessibilityService" />
+      </intent-filter>
+      <meta-data android:name="android.accessibilityservice" android:resource="@xml/jarvis_sender" />
+    </service>
+    <!-- Jarvis as the phone's assistant (default assistant app): opens Jarvis listening and passes it a
+         screenshot of the app behind, for look_at_screen. The two services are bound by the system only. -->
+    <service
+      android:name="expo.modules.jarvisnative.JarvisVoiceService"
+      android:label="@string/jarvis_voice_label"
+      android:exported="true"
+      android:permission="android.permission.BIND_VOICE_INTERACTION">
+      <intent-filter>
+        <action android:name="android.service.voice.VoiceInteractionService" />
+      </intent-filter>
+      <meta-data android:name="android.voice_interaction" android:resource="@xml/jarvis_voice" />
+    </service>
+    <service
+      android:name="expo.modules.jarvisnative.JarvisVoiceSessionService"
+      android:exported="true"
+      android:permission="android.permission.BIND_VOICE_INTERACTION" />
+    <service
+      android:name="expo.modules.jarvisnative.JarvisRecognitionService"
+      android:exported="true"
+      android:permission="android.permission.BIND_VOICE_INTERACTION">
+      <intent-filter>
+        <action android:name="android.speech.RecognitionService" />
+      </intent-filter>
+    </service>
+  </application>
+</manifest>

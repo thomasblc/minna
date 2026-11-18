@@ -1,0 +1,25 @@
+{
+  "name": "qvac-jarvis",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Jarvis: a fully local voice assistant on the Mac. TranscribePsy hears, BotPsy picks and calls tools, VisionPsy looks at the screen and photos, Supertonic speaks.",
+  "scripts": {
+    "start": "node server.js",
+    "eval": "node eval/run.mjs",
+    "app": "node app/build.mjs && open dist/Jarvis.app"
+  },
+  "dependencies": {
+    "@qvac/sdk": "^0.23.0",
+    "hypercore-crypto": "^3.7.0",
+    "hyperswarm": "^4.17.2",
+    "qrcode": "^1.5.4"
+  },
+  "engines": {
+    "node": ">=22.17"
+  },
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "electron": "^43.7.7"
+  }
+}
