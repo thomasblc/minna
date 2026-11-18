@@ -322,9 +322,19 @@ export default function App () {
   useEffect(() => {
     const free = (why) => { log(`MEMORY ${why}: freeing listening and voice`); for (const n of ['ears', 'voice']) if (getStatus()[n]?.state === 'ready') unload(n) }
     const a = AppState.addEventListener('memoryWarning', () => free('warning'))
-    const b = AppState.addEventListener('change', (st) => { log(`APP ${st}`); if (st === 'background') free('background') })
+    // Android goes "background" for a fraction of a second during some requests (a contact or
+    // calendar read, 0.2 s on the Seeker), and voice and listening were reloaded each time: there,
+    // free them only after 8 s really away. iOS (4 GB) frees at once.
+    let away = null
+    const b = AppState.addEventListener('change', (st) => {
+      log(`APP ${st}`)
+      clearTimeout(away)
+      if (st !== 'background') return
+      if (Platform.OS === 'android') away = setTimeout(() => { if (AppState.currentState === 'background') free('background') }, 8000)
+      else free('background')
+    })
     log(`APP start, profile ${PROFILE}, ${Math.round(memory().totalMB)} MB phone`)
-    return () => { a.remove(); b.remove() }
+    return () => { a.remove(); b.remove(); clearTimeout(away) }
   }, [])
   useEffect(() => { const t = setInterval(() => { try { setMem(memory()) } catch {} }, 2000); return () => clearInterval(t) }, [])
   // The system prompt holds the hour: at each new hour the primed prompt is out of date. Read the

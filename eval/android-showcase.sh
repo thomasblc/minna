@@ -115,7 +115,12 @@ adb logcat -s Jarvis:I > "$LIVE" 2>&1 &
 LOGCAT=$!
 adb shell monkey -p com.thomasblc.jarvis -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1
 # Ready = primed AND the ears and the voice loaded: a request typed before waits for them (25 s seen).
-[ -n "$RUNNING" ] || for _ in $(seq 1 90); do sleep 2; jlog | grep -q "PRIME" && jlog | grep -q "FEATURE voice ready" && break; done
+# A process can be up with no app inside: after an install, the notification listener restarts it
+# alone. So the app counts as starting whenever its log says "APP start" after the launch.
+sleep 6
+if jlog | grep -q "APP start"; then
+  for _ in $(seq 1 90); do sleep 2; jlog | grep -q "PRIME" && jlog | grep -q "FEATURE voice ready" && break; done
+fi
 sleep 3
 scrcpy --no-window --record="$OUT/screen.mkv" --max-size=1280 --audio-dup --video-bit-rate=8M > "$OUT/scrcpy.log" 2>&1 &
 SCRCPY=$!
