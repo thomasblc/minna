@@ -223,7 +223,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
   // was primed: the time is to the hour and the prompt is the one for this language.
   const seed = !allTools && ctx.cache ? ctx.cache.ready?.[cacheId(ctx, lang, now)] : null
   const messages = [
-    { role: 'system', content: systemPrompt({ now: ctx.cache ? hourOf(now) : now, place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, tools: allTools ? null : names, lang }) },
+    { role: 'system', content: systemPrompt({ now: ctx.cache ? hourOf(now) : now, place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, compact: !!ctx.compactTools, tools: allTools ? null : names, lang }) },
     ...history.slice(-6),
     { role: 'user', content: text }
   ]
@@ -509,7 +509,7 @@ const hourOf = (d) => { const h = new Date(d); h.setMinutes(0, 0, 0); return h }
 const promptPlace = (ctx) => (ctx.promptPlace !== undefined ? ctx.promptPlace : ctx.place) || null
 function cacheId (ctx, lang, now) {
   const names = ctx.tools || []
-  const text = systemPrompt({ now: hourOf(now), place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, tools: names.length ? names : null, lang }) + names.join(',')
+  const text = systemPrompt({ now: hourOf(now), place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, compact: !!ctx.compactTools, tools: names.length ? names : null, lang }) + names.join(',')
   let h = 2166136261
   for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0 }
   return `${lang}-${h.toString(36)}`
@@ -534,7 +534,7 @@ async function primeNow ({ sdk, modelId, ctx, lang, now, id }) {
   const key = `jarvis-prefix-${id}`
   const run = sdk.completion({
     modelId,
-    history: [{ role: 'system', content: systemPrompt({ now: hourOf(now), place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, tools: names, lang }) }],
+    history: [{ role: 'system', content: systemPrompt({ now: hourOf(now), place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, compact: !!ctx.compactTools, tools: names, lang }) }],
     stream: true,
     tools: defsFor(names, !!ctx.compactTools),
     toolDialect: ctx.dialect || 'qwen35',

@@ -114,7 +114,9 @@ function ethShort (wei) {
 function toUnits (amount, decimals) {
   let t = typeof amount === 'number' ? (Number.isFinite(amount) ? amount.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: decimals }) : '') : String(amount ?? '').trim()
   // "1,000" and "1,000.50" are thousands; "0,5" is a decimal comma.
-  t = t.replace(/\s*(test\s*)?(usd[t₮]?|tether|dollars?)\.?$/i, '').replace(/^\$/, '').replace(/,(?=\d{3}(\D|$))/g, '').replace(',', '.').replace(/^\./, '0.')
+  // "1,000" and "1,000.50" are thousands; "0,5" and "0,500" are a decimal comma (ambiguous ones like
+  // "1,500" are refused by send_crypto before this).
+  t = t.replace(/\s*(test\s*)?(usd[t₮]?|tether|dollars?)\.?$/i, '').replace(/^\$/, '').replace(/^([1-9]\d{0,2}(?:,\d{3})+)(?=\.|$)/, (m) => m.replace(/,/g, '')).replace(',', '.').replace(/^\./, '0.')
   const m = new RegExp(`^(\\d+)(?:\\.(\\d{1,${decimals}}))?$`).exec(t)
   return m ? BigInt(m[1]) * 10n ** BigInt(decimals) + BigInt((m[2] || '').padEnd(decimals, '0') || '0') : null
 }
@@ -132,7 +134,7 @@ const USDT = { address: '0xd077a400968890eacc75cdc901f0356c943e4fdb', decimals: 
 function tokenOf (asset) {
   const a = String(asset || 'usdt').toLowerCase().replace(/[^a-z₮]/g, '')
   if (/^(usdt|usd₮|usd|tether|dollars?|usdollars?|)$/.test(a)) return 'usdt'
-  if (/^(usat|usa₮)$/.test(a)) return 'USA₮'
+  if (/^(usat|usa₮|usa)$/.test(a)) return 'USA₮'
   if (/^(xaut|xau₮|gold)$/.test(a)) return 'XAU₮'
   if (/^(btc|bitcoin|sats?)$/.test(a)) return 'Bitcoin'
   return 'other'
@@ -568,9 +570,21 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       // The address and the amount must be the user's own, from this request or the one just before:
       // a model can change one character, and a message or a page read earlier must never choose where money goes.
       const words = `${ctx?.heardRaw || ctx?.heard || ''} ${ctx?.said || ''}`
-      // The token too comes from the user's words: "send 0.5 ETH" must never become 0.5 USD₮.
-      const other = /\b(eth|ether|ethereum|btc|bitcoin|sats?|xaut|xau₮|gold|usat|usa₮|usdc|dai|sol|solana|matic|pol)\b/i.exec(words.replace(/0x[0-9a-fA-F]+/g, ' '))
-      if (other) { const k = tokenOf(other[1]); return no(k === 'other' ? 'Only Tether Wallet tokens can be sent: USD₮, USA₮, XAU₮ and Bitcoin.' : `${k} has no test token here: on the test network, only USD₮ can be sent.`) }
+      // The token too comes from the user's words, in this request: the word stuck to the amount must be
+      // USD₮ (USDT, tether, dollars, $) or nothing; any other currency is refused ("send 0.5 ETH" must
+      // never become 0.5 USD₮). Only the user's own words count, never the history.
+      const now = String(ctx?.heardRaw || ctx?.heard || '').replace(/0x[0-9a-fA-F]+/g, ' ').replace(/\S+@tether\.me/gi, ' ')
+      const OK = /^(usdt|usd₮|usd|tether|tethers|dollars?|bucks|test)$/i
+      for (const m of now.matchAll(/([€$£¥₿]|\b(?:eur|usd|gbp)\b)?\s*(\d[\d.,]*)\s*([^\s\d.,!?;:]+)?/giu)) {
+        const before = m[1] || ''; const after = (m[3] || '').replace(/[)"']/g, '')
+        if (/[€£¥₿]|eur|gbp/i.test(before)) return no('Only Tether Wallet tokens can be sent: USD₮, USA₮, XAU₮ and Bitcoin.')
+        if (/,\d{3}$/.test(m[2]) && !/^0,/.test(m[2]) && /(^|[^\d,])[1-9]\d?,\d{3}$/.test(` ${m[2]}`) && /\b(envoie|euros?|virgule)\b|[àéè]/i.test(now)) return no(`Is that ${m[2].replace(',', '.')} or ${m[2].replace(',', '')} USD₮? Say it with a dot.`)
+        if (!after || OK.test(after) || /^(to|for|please|pour|à|a|au|de|vers|on|in|over|now|right|and|et)$/i.test(after)) continue
+        const k = tokenOf(after)
+        if (k === 'usdt') continue
+        if (k !== 'other') return no(`${k} has no test token here: on the test network, only USD₮ can be sent.`)
+        if (/^(eth|ether|ethers|weth|btc|sats?|usdc|usde|dai|eurt|euros?|eur|sol|matic|pol|bnb|xrp|ada|doge|ton|trx|steth)$/i.test(after) || /^[A-Z]{2,6}$/.test(after)) return no('Only Tether Wallet tokens can be sent: USD₮, USA₮, XAU₮ and Bitcoin.')
+      }
       const tm = [...new Set((words.match(/(?<![\w.@-])[a-z0-9][a-z0-9._-]{0,63}@tether\.me\b/gi) || []).map((x) => x.toLowerCase()))]
       if (tm.length) return no(await tetherMe(tm[0]))
       const said = [...new Set(words.match(/(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g) || [])]
