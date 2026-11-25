@@ -66,11 +66,14 @@ const walletHandlers = {
     if (value <= 0n) throw new Error('Nothing to send.')
     if (value > MAX_SEND) throw new Error('Test sends are capped at 0.05 ETH.')
     if (maxFee > MAX_FEE) throw new Error('The network fee is above the 0.001 ETH cap.')
+    // What is signed is what was approved: a plain transfer (21,000 gas) whose highest possible fee
+    // is the approved maximum. The network takes less when it can; a fee rise between the card and the
+    // fingerprint makes it slower, never dearer. Plain addresses only (a contract needs more gas).
+    const maxFeePerGas = maxFee / 21000n
+    const tip = 1500000000n < maxFeePerGas ? 1500000000n : maxFeePerGas
     return json(await withAccount(req.seed, req.net || 'sepolia', async (a) => {
-      const q = await a.quoteSendTransaction({ to: String(req.to), value })
-      if (BigInt(q.fee) > maxFee) throw new Error('The network fee went up since you approved it. Ask again.')
-      const r = await a.sendTransaction({ to: String(req.to), value })
-      return { hash: r.hash, fee: String(r.fee ?? q.fee) }
+      const r = await a.sendTransaction({ to: String(req.to), value, gasLimit: 21000n, maxFeePerGas, maxPriorityFeePerGas: tip })
+      return { hash: r.hash, fee: String(r.fee ?? maxFee) }
     }, maxFee))
   } })
 }

@@ -233,7 +233,7 @@ const PRIVATE = new Set(['wallet_balance', 'send_crypto', 'read_messages', 'read
 // 2026-11-18), and every past message is read again before the answer (seconds on a phone CPU).
 // Anything that points back keeps the conversation: a pronoun, "there", "and tomorrow?", "same", and
 // any answer to a question Jarvis just asked ("Sarah Kim", "3 pm", "0.01").
-const FOLLOW_UP = /\b(it|its|that|this|those|these|there|then|him|her|his|them|they|he|she|one|same|again|also|too|instead|else|more|other|another|previous|last|before|what about|how about|and|or|yes|no|ok|okay)\b|^\W*[\w.,]+\W*$|(?<![\p{L}])(lui|leur|elle|elles|ça|cela|là|là-bas|y aller|aussi|pareil|encore|autre|oui|non|plutôt|précédent|dernier|et si|et pour|et demain)(?![\p{L}])|^\s*et\b/iu
+const FOLLOW_UP = /\b(it|its|that|those|these|there|him|her|his|them|they|he|she|same|again|also|too|instead|else|another|previous|what about|how about|yes|ok|okay)\b|\bthis\b(?!\s+(week|weekend|morning|afternoon|evening|month|year|time))|^\s*(and|or|then)\b|^\W*[\w.,]+\W*$|(?<![\p{L}])(lui|leur|elle|elles|ça|cela|là|là-bas|y aller|aussi|pareil|encore|autre|oui|plutôt|précédent|et si|et pour|et demain)(?![\p{L}])|^\s*et\b/iu
 const toolsNow = () => toolbox.names.filter((n) => (mailBox.connected() || !['read_emails', 'send_email'].includes(n)) && (getState('friends.count', 0) > 0 || n !== 'ask_friend_availability') && (getState('wallet.address') || !['wallet_balance', 'send_crypto'].includes(n)))
 const crashed = recoverFromCrash()
 
@@ -616,7 +616,7 @@ export default function App () {
   // lock, for this one send; the worker checks the address, amount and fee cap again, then signs.
   // Test network only. Nothing about the wallet goes to the log beyond what happened.
   async function deliverPayment (a) {
-    const v = await vaultOpen(`Send ${a.amount} test ETH`, `To ${a.to}, ${a.net}. Network fee at most ${a.fee} ETH.`)
+    const v = await vaultOpen(`Send ${a.amount} test ETH`, `To ${a.to}, ${a.net}. Network fee at most ${a.fee} ETH.`).catch((e) => ({ error: String(e?.message || e) }))
     if (!v?.secret) {
       log(`WALLET not sent: ${v?.error === 'cancelled' ? 'cancelled' : 'vault error'}`)
       add({ k: 'note', text: v?.error === 'cancelled' ? 'Not sent: you cancelled.' : `Not sent: ${v?.error || 'the wallet did not open'}.` })
@@ -652,14 +652,15 @@ export default function App () {
       if (!k?.ok) { setWallet((w) => ({ ...w, busy: false, error: k?.error === 'cancelled' ? 'Cancelled: no wallet was made.' : k?.error })); return }
       setState('wallet.address', r.address)
       log('WALLET created (Sepolia test network)')
+      secureScreen(true) // before the phrase is drawn: no first frame left uncovered
       setWallet({ address: r.address, busy: false, error: null, confirmDrop: false, phrase: r.seed, restore: null })
       ctx.current.tools = toolsNow()
     } catch (e) { setWallet((w) => ({ ...w, busy: false, error: String(e?.message || e) })) }
   }
   // Show the phrase again, after the fingerprint.
   async function walletShowPhrase () {
-    const v = await vaultOpen('Show your recovery phrase', 'Anyone who sees these 12 words can take the wallet')
-    if (v?.secret) setWallet((w) => ({ ...w, phrase: v.secret, error: null }))
+    const v = await vaultOpen('Show your recovery phrase', 'Anyone who sees these 12 words can take the wallet').catch((e) => ({ error: String(e?.message || e) }))
+    if (v?.secret) { secureScreen(true); setWallet((w) => ({ ...w, phrase: v.secret, error: null })) }
     else if (v?.error !== 'cancelled') setWallet((w) => ({ ...w, error: v?.error }))
   }
   // Restore from 12 words the user wrote down.
@@ -680,8 +681,11 @@ export default function App () {
   // Remove: two steps, then the fingerprint (only the owner can delete the only copy of the key).
   async function walletRemove () {
     if (!wallet.confirmDrop) { setWallet((w) => ({ ...w, confirmDrop: true })); setTimeout(() => setWallet((w) => ({ ...w, confirmDrop: false })), 6000); return }
-    const v = await vaultOpen('Remove the wallet from this phone', 'Only your 12 written words can bring it back')
-    if (!v?.secret) { setWallet((w) => ({ ...w, confirmDrop: false, error: v?.error === 'cancelled' ? null : v?.error })); return }
+    const v = await vaultOpen('Remove the wallet from this phone', 'Only your 12 written words can bring it back').catch((e) => ({ error: String(e?.message || e) }))
+    // A vault that cannot open any more (the screen lock changed, a damaged file) holds nothing anyone
+    // can read: after a third tap it is removed anyway, so the wallet can be restored.
+    if (!v?.secret && v?.error === 'cancelled') { setWallet((w) => ({ ...w, confirmDrop: false })); return }
+    if (!v?.secret && wallet.confirmDrop !== 'broken') { setWallet((w) => ({ ...w, confirmDrop: 'broken', error: `${v?.error || 'The wallet did not open'}. Tap Remove again to delete it from this phone.` })); return }
     vaultDrop(); setState('wallet.address', null); log('WALLET removed')
     setWallet({ address: null, busy: false, error: null, confirmDrop: false, phrase: null, restore: null })
     ctx.current.tools = toolsNow()
@@ -1058,7 +1062,7 @@ export default function App () {
                     <Text style={s.muted} selectable>{wallet.address ? `${wallet.address} on Sepolia` : 'Not set up. Payments open with your fingerprint.'}</Text>
                     {wallet.error ? <Text style={s.err}>{wallet.error}</Text> : null}
                   </View>
-                  {wallet.address
+                  {wallet.address || vaultStatus().exists
                     ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={walletRemove}><Text style={s.btnSmallText}>{wallet.confirmDrop ? 'Tap to remove' : 'Remove'}</Text></Pressable>
                     : <Pressable accessibilityRole="button" style={[s.btnSmall, wallet.busy && s.off]} disabled={wallet.busy} onPress={walletSetup}><Text style={s.btnSmallText}>{wallet.busy ? 'Creating' : 'Create'}</Text></Pressable>}
                 </View>

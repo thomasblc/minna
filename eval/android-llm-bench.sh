@@ -46,8 +46,10 @@ for s in "${SETTINGS[@]}"; do
     adb logcat -c
     adb logcat -s Jarvis:I > "$OUT/$name.log" 2>&1 &
     LC=$!
+    # The probe token works once (it changes after each scripted launch): read it every time.
+    TOK=$(adb shell cat /sdcard/Android/data/$PKG/files/probe-token | tr -d '\r')
     adb shell am start -S -n $PKG/.MainActivity --es args "'--probe --bench=llm --pim=test --token=$TOK $a'" > /dev/null
-    for _ in $(seq 1 60); do sleep 3; grep -q "BENCH start" "$OUT/$name.log" && { started=1; break; }; grep -q "PROBE done" "$OUT/$name.log" && break; done
+    for _ in $(seq 1 100); do sleep 3; grep -q "BENCH start" "$OUT/$name.log" && { started=1; break; }; grep -q "PROBE done" "$OUT/$name.log" && break; done
     [ $started = 1 ] && break
     echo "   (attempt $attempt: the bench did not start, again)"
     kill $LC 2>/dev/null
@@ -63,5 +65,6 @@ done
 adb shell am force-stop $PKG
 cur=$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')
 case ":$cur:" in *":$SENDER:"*) ;; *) adb shell settings put secure enabled_accessibility_services "$( [ -z "$cur" ] || [ "$cur" = null ] && echo "$SENDER" || echo "$cur:$SENDER")" ;; esac
-adb shell am start -n $PKG/.MainActivity --es args "'--llm=auto --brain-local=off --token=$TOK'" > /dev/null
+TOK=$(adb shell cat /sdcard/Android/data/$PKG/files/probe-token | tr -d '\r')
+adb shell am start -S -n $PKG/.MainActivity --es args "'--llm=auto --brain-local=off --token=$TOK'" > /dev/null
 python3 "$(dirname "$0")/llm-bench-report.py" "$OUT"

@@ -74,23 +74,35 @@ object JarvisVault {
     // answer, and the caller would wait forever.
     if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return done(null, "Jarvis must be on screen to ask for your fingerprint.")
     if (prompting) return done(null, "A fingerprint request is already open.")
+    // Android 10 has no screen-lock option with a Keystore key: the prompt then needs a Cancel button.
+    val info = try {
+      BiometricPrompt.PromptInfo.Builder()
+        .setTitle(title)
+        .setSubtitle(subtitle)
+        .setAllowedAuthenticators(AUTH)
+        .setConfirmationRequired(true)
+        .apply { if (Build.VERSION.SDK_INT < 30) setNegativeButtonText("Cancel") }
+        .build()
+    } catch (e: Exception) { return done(null, e.message ?: "The fingerprint prompt could not be made.") }
     prompting = true
-    val finish: (Cipher?, String?) -> Unit = { c, e -> prompting = false; done(c, e) }
-    val info = BiometricPrompt.PromptInfo.Builder()
-      .setTitle(title)
-      .setSubtitle(subtitle)
-      .setAllowedAuthenticators(AUTH)
-      .setConfirmationRequired(true)
-      .build()
+    var answered = false
+    val finish: (Cipher?, String?) -> Unit = { c, e -> if (!answered) { answered = true; prompting = false; done(c, e) } }
     activity.runOnUiThread {
-      val p = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), object : BiometricPrompt.AuthenticationCallback() {
-        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { finish(result.cryptoObject?.cipher, null) }
-        override fun onAuthenticationError(code: Int, msg: CharSequence) { finish(null, if (code == BiometricPrompt.ERROR_USER_CANCELED || code == BiometricPrompt.ERROR_NEGATIVE_BUTTON || code == BiometricPrompt.ERROR_CANCELED) "cancelled" else msg.toString()) }
-        // A finger that does not match: the system prompt says so and lets the user try again.
-        override fun onAuthenticationFailed() {}
-      })
-      try { p.authenticate(info, BiometricPrompt.CryptoObject(cipher)) } catch (e: Exception) { finish(null, e.message ?: "The fingerprint prompt could not open.") }
+      // The screen may have gone (locked, Home) since the check above: the prompt would then never
+      // answer (BiometricPrompt ignores a request after onSaveInstanceState).
+      if (activity.supportFragmentManager.isStateSaved || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@runOnUiThread finish(null, "Jarvis must be on screen to ask for your fingerprint.")
+      try {
+        val p = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), object : BiometricPrompt.AuthenticationCallback() {
+          override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { finish(result.cryptoObject?.cipher, null) }
+          override fun onAuthenticationError(code: Int, msg: CharSequence) { finish(null, if (code == BiometricPrompt.ERROR_USER_CANCELED || code == BiometricPrompt.ERROR_NEGATIVE_BUTTON || code == BiometricPrompt.ERROR_CANCELED) "cancelled" else msg.toString()) }
+          // A finger that does not match: the system prompt says so and lets the user try again.
+          override fun onAuthenticationFailed() {}
+        })
+        p.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+      } catch (e: Exception) { finish(null, e.message ?: "The fingerprint prompt could not open.") }
     }
+    // Last guard: a prompt left with no answer for 3 minutes frees the vault for the next request.
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ finish(null, "No answer from the fingerprint prompt.") }, 180_000)
   }
 
   /** Keeps a new secret, after the user authenticates. Never replaces one already kept (remove it first). */
