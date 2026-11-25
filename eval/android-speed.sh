@@ -20,7 +20,10 @@ Q=(
 LABEL=${1:-run}; [ $# -gt 1 ] && { shift; Q=("$@"); }
 for q in "${Q[@]}"; do
   n=$(turns)
-  adb shell input tap 573 2490; sleep 0.6
+  # The text field, found on screen each time (a fixed tap once landed on a card's Send button).
+  xy=$(adb shell uiautomator dump /sdcard/ui-in.xml >/dev/null 2>&1; adb shell cat /sdcard/ui-in.xml | python3 -c "import re,sys;s=sys.stdin.read();m=re.search(r'class=\"android.widget.EditText\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"',s);print((int(m[1])+int(m[3]))//2,(int(m[2])+int(m[4]))//2) if m else print('')")
+  [ -n "$xy" ] || { echo "no text field on screen"; continue; }
+  adb shell input tap $xy; sleep 0.6
   adb shell input keycombination 113 29; adb shell input keyevent 67
   adb shell input text "$(python3 -c 'import shlex, sys; print(shlex.quote(sys.argv[1].replace(" ", "%s")))' "$q")"
   sleep 0.4; adb shell input keyevent 66

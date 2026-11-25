@@ -71,9 +71,10 @@ const walletHandlers = {
     if (amount <= 0n) throw new Error('Nothing to send.')
     if (amount > t.max) throw new Error(`Test sends are capped at ${t.max / 10n ** BigInt(t.decimals)} ${t.label}.`)
     if (maxFee > MAX_FEE) throw new Error('The network fee is above the 0.001 ETH cap.')
-    // A token transfer to a plain address uses about 35,000 to 55,000 gas: 70,000 is its ceiling, and
-    // the most it can cost is the approved maximum. A fee rise only makes it slower, never dearer.
-    const gasLimit = 70000n
+    // The gas limit the app measured for this exact transfer (+20%), at most 300,000: the most it can
+    // cost is the approved maximum. A fee rise only makes it slower, never dearer.
+    const gasLimit = BigInt(String(req.gasLimit || 0))
+    if (gasLimit < 21000n || gasLimit > 300000n) throw new Error('Unusual network gas for a transfer. Not sent.')
     const maxFeePerGas = maxFee / gasLimit
     const tip = 1500000000n < maxFeePerGas ? 1500000000n : maxFeePerGas
     return json(await withAccount(req.seed, net, async (a) => {

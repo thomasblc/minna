@@ -113,7 +113,8 @@ function ethShort (wei) {
 /** Base units of a token with `decimals` ("12.5" USD₮ -> 12500000), exactly; null otherwise. */
 function toUnits (amount, decimals) {
   let t = typeof amount === 'number' ? (Number.isFinite(amount) ? amount.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: decimals }) : '') : String(amount ?? '').trim()
-  t = t.replace(/\s*(test\s*)?(usd[t₮]?|tether|dollars?|eth|ether)\.?$/i, '').replace(/^\$/, '').replace(',', '.').replace(/^\./, '0.')
+  // "1,000" and "1,000.50" are thousands; "0,5" is a decimal comma.
+  t = t.replace(/\s*(test\s*)?(usd[t₮]?|tether|dollars?)\.?$/i, '').replace(/^\$/, '').replace(/,(?=\d{3}(\D|$))/g, '').replace(',', '.').replace(/^\./, '0.')
   const m = new RegExp(`^(\\d+)(?:\\.(\\d{1,${decimals}}))?$`).exec(t)
   return m ? BigInt(m[1]) * 10n ** BigInt(decimals) + BigInt((m[2] || '').padEnd(decimals, '0') || '0') : null
 }
@@ -124,7 +125,7 @@ function unitText (units, decimals) {
   return frac ? `${whole}.${frac}` : whole
 }
 /** The amounts the user said, in base units ("10", "10.5", "0,5"). */
-const saidAmounts = (text, decimals = 18) => (String(text || '').match(/\d+(?:[.,]\d+)?/g) || []).map((x) => toUnits(x, decimals)).filter((w) => w != null)
+const saidAmounts = (text, decimals = 18) => (String(text || '').match(/\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?/g) || []).map((x) => toUnits(x, decimals)).filter((w) => w != null)
 // The test USD₮ (ERC-20 on Sepolia) and what the model may call it. Tether Wallet's tokens only.
 // Sepolia USD₮ test token "Tether USD" (6 decimals), the one WDK's Sepolia configs use.
 const USDT = { address: '0xd077a400968890eacc75cdc901f0356c943e4fdb', decimals: 6, max: 1000n * 10n ** 6n }
@@ -567,6 +568,9 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       // The address and the amount must be the user's own, from this request or the one just before:
       // a model can change one character, and a message or a page read earlier must never choose where money goes.
       const words = `${ctx?.heardRaw || ctx?.heard || ''} ${ctx?.said || ''}`
+      // The token too comes from the user's words: "send 0.5 ETH" must never become 0.5 USD₮.
+      const other = /\b(eth|ether|ethereum|btc|bitcoin|sats?|xaut|xau₮|gold|usat|usa₮|usdc|dai|sol|solana|matic|pol)\b/i.exec(words.replace(/0x[0-9a-fA-F]+/g, ' '))
+      if (other) { const k = tokenOf(other[1]); return no(k === 'other' ? 'Only Tether Wallet tokens can be sent: USD₮, USA₮, XAU₮ and Bitcoin.' : `${k} has no test token here: on the test network, only USD₮ can be sent.`) }
       const tm = [...new Set((words.match(/(?<![\w.@-])[a-z0-9][a-z0-9._-]{0,63}@tether\.me\b/gi) || []).map((x) => x.toLowerCase()))]
       if (tm.length) return no(await tetherMe(tm[0]))
       const said = [...new Set(words.match(/(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g) || [])]
@@ -577,8 +581,18 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       if (units == null || units <= 0n) return no('How many USD₮?')
       if (!saidAmounts(words.split(addr).join(' ').replace(/0x[0-9a-fA-F]+/g, ' '), USDT.decimals).some((w) => w === units)) return no('How many USD₮ should I send? Say the amount.')
       if (units > USDT.max) return no('Test sends are capped at 1,000 USD₮.')
-      let have, gas, maxFee
-      try { [have, gas, maxFee] = await Promise.all([tokenBalance(USDT.address, from), sepoliaBalance(from), sepoliaMaxFee(70000n)]) } catch { return no('The test network did not answer. Try again in a moment.', { error: true }) }
+      // The gas this exact transfer needs, asked to the network (this proxy token takes about 150,000,
+      // not the 50,000 of a plain ERC-20), plus 20%: the signed limit. Too little gas fails and still costs the fee.
+      let have, gas, maxFee, gasLimit
+      try {
+        const data = '0xa9059cbb' + addr.slice(2).toLowerCase().padStart(64, '0') + units.toString(16).padStart(64, '0') // transfer(to, amount)
+        ;[have, gas] = await Promise.all([tokenBalance(USDT.address, from), sepoliaBalance(from)])
+        // Checked before the estimate: a transfer above the balance makes the estimate fail.
+        if (have < units) return no(`Not enough USD₮ in the wallet: it holds ${unitText(have, USDT.decimals)} test USD₮.`)
+        gasLimit = (BigInt(await sepoliaRpc('eth_estimateGas', [{ from, to: USDT.address, data }])) * 12n) / 10n
+        maxFee = await sepoliaMaxFee(gasLimit)
+      } catch { return no('The test network did not answer, or would refuse this transfer. Try again in a moment.', { error: true }) }
+      if (gasLimit > 300000n) return no('This transfer would need unusually much network gas. Not sent.')
       if (maxFee > 10n ** 15n) return no('The test network fee is unusually high right now. Try again later.')
       if (have < units) return no(`Not enough USD₮ in the wallet: it holds ${unitText(have, USDT.decimals)} test USD₮.`)
       if (gas < maxFee) return no(`Not enough test ETH to pay the network fee: it needs up to ${ethShort(maxFee)} ETH.`)
@@ -586,7 +600,7 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       const summary = `Send ${amountText} test USD₮ to ${addr.slice(0, 10)}…${addr.slice(-8)}? Network fee at most ${ethShort(maxFee)} ETH. You confirm with your fingerprint.`
       return {
         text: `Waiting for the user to confirm: ${amountText} test USD₮.`,
-        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', token: 'usdt', asset: 'USD₮', to: addr, handle: addr, units: String(units), amount: amountText, maxFee: String(maxFee), fee: ethShort(maxFee), net: 'Sepolia test network', summary }
+        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', token: 'usdt', asset: 'USD₮', to: addr, handle: addr, units: String(units), amount: amountText, gasLimit: String(gasLimit), maxFee: String(maxFee), fee: ethShort(maxFee), net: 'Sepolia test network', summary }
       }
     },
 

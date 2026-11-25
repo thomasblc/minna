@@ -634,7 +634,7 @@ export default function App () {
     try {
       await startBare()
       // A send that has not answered in 90 s may still go through: say so, never "not sent".
-      const r = await Promise.race([bare.walletSendToken(v.secret, a.token, a.to, a.units, a.maxFee), new Promise((resolve, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 90000))])
+      const r = await Promise.race([bare.walletSendToken(v.secret, a.token, a.to, a.units, a.maxFee, a.gasLimit), new Promise((resolve, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 90000))])
       log('WALLET sent')
       add({ k: 'note', text: `Sent ${a.amount} test ${a.asset}. Open the transaction.`, url: `https://sepolia.etherscan.io/tx/${r.hash}` })
       return 'sent'
