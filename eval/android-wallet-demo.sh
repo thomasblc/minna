@@ -36,7 +36,7 @@ grep -q "waits for yes: wallet" "$LIVE" || { mark "NO CARD: stopping"; kill -INT
 mark "CARD"; sleep 3
 mark "STEP yes"; typed "Yes, send it."
 for _ in $(seq 1 120); do sleep 1; grep -q "WALLET " "$LIVE" && break; done
-mark "DONE $(grep 'WALLET ' "$LIVE" | tail -1 | sed 's/.*Jarvis  : //')"; sleep 4
+mark "DONE $(grep 'WALLET ' "$LIVE" | tail -1 | sed 's/.*Jarvis  : //')"; sleep 20 # the network includes it (about 12 s a block) before the balance is shown again
 mark "STEP wallet-after"; kbd && adb shell input keyevent KEYCODE_ESCAPE; sleep 0.5; adb shell input tap $SETTINGS; sleep 2; adb shell input tap $REFRESH; sleep 5; adb shell input tap $DONE; sleep 1.5
 mark END
 kill -INT $SC; sleep 3; kill $LC 2>/dev/null
