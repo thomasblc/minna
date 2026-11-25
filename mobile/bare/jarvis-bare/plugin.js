@@ -83,12 +83,24 @@ const walletHandlers = {
     const n = NETS[net]
     Gasless ||= (await import('@tetherto/wdk-wallet-evm-7702-gasless')).default
     if (!Gasless.isValidSeedPhrase(String(req.seed || ''))) throw new Error('The recovery phrase is not valid.')
+    // The gasless module does not pin the network (its provider retries forever when offline, and the
+    // keys would stay in memory): the network is checked first, and the send has 60 s, after which the
+    // connection is closed and the keys wiped either way.
+    const up = await Promise.race([
+      fetch(n.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] }) }).then((r) => r.json()).then((j) => j.result === '0x' + n.chainId.toString(16)),
+      new Promise((resolve) => setTimeout(() => resolve(false), 8000))
+    ]).catch(() => false)
+    if (!up) throw new Error('The test network did not answer. Nothing was sent.')
     const w = new Gasless(String(req.seed), { chainId: n.chainId, provider: n.rpc, ...n.gasless, paymasterToken: { address: t.address }, transferMaxFee: maxFee, transactionMaxFee: maxFee })
+    let timer
     try {
       const a = await w.getAccount(0)
-      const r = await a.transfer({ token: t.address, recipient: String(req.to), amount })
+      const r = await Promise.race([
+        a.transfer({ token: t.address, recipient: String(req.to), amount }),
+        new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('No answer from the network in 60 s. Check the wallet before sending again.')), 60000) })
+      ])
       return json({ hash: r.hash, fee: String(r.fee ?? maxFee), feeToken: t.label })
-    } finally { try { w._provider?.destroy?.() } catch {} try { w.dispose?.() } catch {} }
+    } finally { clearTimeout(timer); try { w._provider?.destroy?.() } catch {} try { w.dispose?.() } catch {} }
   } })
 }
 const json = (v) => JSON.parse(JSON.stringify(v)) // Dates to strings: replies must be plain JSON

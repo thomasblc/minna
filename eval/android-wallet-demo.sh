@@ -4,6 +4,8 @@
 # Wallet tab again. Test network only. The owner must be at the phone for the fingerprint.
 #   TO=0x... AMOUNT=10 bash eval/android-wallet-demo.sh
 set -u
+# Never type into a locked phone (the text would go to its lock screen as unlock attempts).
+locked () { adb shell dumpsys window | grep -q "isKeyguardShowing=true"; }
 export PATH="$HOME/Library/Android/sdk/platform-tools:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/recordings/wallet-demo-$(date +%Y%m%d-%H%M%S)"
@@ -16,6 +18,7 @@ mark () { echo "$(python3 -c "print(f'{$(now) - $T0:.2f}')") $*" | tee -a "$STEP
 SETTINGS="1026 205"; REFRESH="997 1864"; DONE="600 2529"; INPUT="562 2494"
 kbd () { adb shell dumpsys input_method | grep -q "mInputShown=true"; }
 typed () {
+  locked && { mark "LOCKED: not typing"; exit 1; }
   # Tap the text field only when the keyboard is closed (a tap with it open once hit a card's Send).
   kbd || { adb shell input tap $INPUT; sleep 0.8; }
   adb shell input keycombination 113 29; adb shell input keyevent 67

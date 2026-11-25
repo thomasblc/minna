@@ -3,6 +3,8 @@
 # turn's time and model passes. Jarvis must be open and primed. Reads only, nothing is sent.
 #   bash eval/android-speed.sh [label] ["question" ...]   (questions replace the default six)
 set -u
+# Never type into a locked phone (the text would go to its lock screen as unlock attempts).
+locked () { adb shell dumpsys window | grep -q "isKeyguardShowing=true"; }
 export PATH="$HOME/Library/Android/sdk/platform-tools:$PATH"
 LOG=$(mktemp)
 adb logcat -c
@@ -19,6 +21,7 @@ Q=(
 )
 LABEL=${1:-run}; [ $# -gt 1 ] && { shift; Q=("$@"); }
 for q in "${Q[@]}"; do
+  locked && { echo "phone locked: stopping"; break; }
   n=$(turns)
   # The text field, found on screen each time (a fixed tap once landed on a card's Send button).
   xy=$(adb shell uiautomator dump /sdcard/ui-in.xml >/dev/null 2>&1; adb shell cat /sdcard/ui-in.xml | python3 -c "import re,sys;s=sys.stdin.read();m=re.search(r'class=\"android.widget.EditText\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"',s);print((int(m[1])+int(m[3]))//2,(int(m[2])+int(m[4]))//2) if m else print('')")

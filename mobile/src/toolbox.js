@@ -90,13 +90,6 @@ async function sepoliaRpc (method, params) {
   return rpc(method, params)
 }
 const sepoliaBalance = async (address) => BigInt(await sepoliaRpc('eth_getBalance', [address, 'latest']))
-/** The most a plain send can cost now: 21,000 gas at (2 x base fee + tip), the price ethers signs with. */
-async function sepoliaMaxFee (gas = 21000n) {
-  const [block, tip] = await Promise.all([sepoliaRpc('eth_getBlockByNumber', ['latest', false]), sepoliaRpc('eth_maxPriorityFeePerGas', []).catch(() => '0x3b9aca00')])
-  // 50% headroom on top of what ethers would sign now: the base fee can rise for a few blocks between
-  // the card and the fingerprint. The network still takes only what it needs.
-  return ((2n * BigInt(block.baseFeePerGas || '0x0') + BigInt(tip)) * gas * 3n) / 2n
-}
 /** 1234500000000000n -> "0.0012345": every digit, no float rounding. */
 function ethText (wei) {
   const s = wei.toString().padStart(19, '0')
@@ -153,7 +146,9 @@ async function usdtFee (gas) {
       sepoliaRpc('eth_getBlockByNumber', ['latest', false]), sepoliaRpc('eth_maxPriorityFeePerGas', []).catch(() => '0x3b9aca00'),
       fetch(PAYMASTER.url, { method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'pm_supportedERC20Tokens', params: [PAYMASTER.entryPoint] }) }).then((r) => r.json())
     ])
-    const rate = BigInt(pm.result.tokens.find((x) => x.address.toLowerCase() === USDT.address).exchangeRate)
+    const tok = pm?.result?.tokens?.find((x) => x.address.toLowerCase() === USDT.address)
+    if (!tok) throw new Error('The fee service no longer takes USD₮ for fees.')
+    const rate = BigInt(tok.exchangeRate)
     const wei = (2n * BigInt(block.baseFeePerGas || '0x0') + BigInt(tip)) * gas * 3n
     const fee = (wei * rate + 10n ** 18n - 1n) / 10n ** 18n
     return fee > 10n ? fee : 10n
@@ -584,8 +579,11 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       if (!from) return no('There is no wallet on this phone yet. Create one in Settings, Wallet.')
       const kind = tokenOf(asset)
       // Tether Wallet's networks for this proof of concept: Ethereum and Polygon. Polygon has no test USD₮.
-      const net = /polygon|matic/i.test(`${network} ${ctx?.heardRaw || ''}`) ? 'polygon' : 'ethereum'
-      if (net === 'polygon') return no('Polygon has no test USD₮: on the test network, USD₮ goes over Ethereum. Polygon is ready for real USD₮ only.')
+      // The network the user named ("on Polygon"), never a word inside an address or a handle.
+      const netWords = `${network} ${String(ctx?.heardRaw || '').replace(/\S+@\S+|0x[0-9a-fA-F]+/g, ' ')}`
+      const named = /\b(?:on|over|via|sur|par)\s+(ethereum|eth|polygon|matic|arbitrum|plasma|solana|tron|ton|base|optimism|bsc|bnb|avalanche|lightning|bitcoin)\b/i.exec(netWords)?.[1]?.toLowerCase() || (/^(polygon|ethereum)$/i.test(network) ? network.toLowerCase() : null)
+      if (named && /^(polygon|matic)$/.test(named)) return no('Polygon has no test USD₮: on the test network, USD₮ goes over Ethereum. Polygon is ready for real USD₮ only.')
+      if (named && !/^(ethereum|eth)$/.test(named)) return no(`This wallet sends over Ethereum and Polygon only, not ${named[0].toUpperCase()}${named.slice(1)}.`)
       if (kind === 'other') return no('Only Tether Wallet tokens can be sent: USD₮, USA₮, XAU₮ and Bitcoin.')
       if (kind !== 'usdt') return no(`${kind} has no test token here: on the test network, only USD₮ can be sent.`)
       // The address and the amount must be the user's own, from this request or the one just before:
@@ -625,16 +623,19 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
         ;[have] = await Promise.all([tokenBalance(USDT.address, from)])
         if (have < units) return no(`Not enough USD₮ in the wallet: it holds ${unitText(have, USDT.decimals)} test USD₮.`)
         maxFee = await usdtFee(1000000n)
-      } catch { return no('The test network did not answer. Try again in a moment.', { error: true }) }
+      } catch (e) { return no(/fee service/.test(String(e?.message)) ? String(e.message) : 'The test network did not answer. Try again in a moment.', { error: true }) }
+      // The first payment also activates fees in USD₮ on this address (EIP-7702: the address delegates
+      // to a smart account, for good). Said on the card, once.
+      const first = (await sepoliaRpc('eth_getCode', [from, 'latest']).catch(() => '0x')) === '0x'
       if (have < units + maxFee) return no(`Not enough USD₮ for this amount and the network fee: the wallet holds ${unitText(have, USDT.decimals)} test USD₮.`)
       // Fees change by the minute: never a cap that blocks; a warning when the fee is high, the user decides.
       const feeText = feeUsdt(maxFee)
       const warn = maxFee > 10n ** 6n ? `The network fee is high right now: up to ${feeText} USD₮.` : null
       const amountText = unitText(units, USDT.decimals)
-      const summary = `Send ${amountText} test USD₮ to ${addr.slice(0, 10)}…${addr.slice(-8)}? Network fee at most ${feeText} USD₮, paid in USD₮.${warn ? ' High right now.' : ''} You confirm with your fingerprint.`
+      const summary = `Send ${amountText} test USD₮ to ${addr.slice(0, 10)}…${addr.slice(-8)}? Network fee at most ${feeText} USD₮, paid in USD₮.${warn ? ' High right now.' : ''}${first ? ' This first payment also turns on fees in USD₮ for this address.' : ''} You confirm with your fingerprint.`
       return {
         text: `Waiting for the user to confirm: ${amountText} test USD₮.`,
-        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', token: 'usdt', asset: 'USD₮', to: addr, handle: addr, units: String(units), amount: amountText, maxFee: String(maxFee), fee: `${feeText} USD₮`, warn, net: 'Sepolia test network', summary }
+        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', token: 'usdt', asset: 'USD₮', to: addr, handle: addr, units: String(units), amount: amountText, maxFee: String(maxFee), fee: `${feeText} USD₮`, warn, first, net: 'Sepolia test network', summary }
       }
     },
 
