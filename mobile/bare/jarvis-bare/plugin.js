@@ -28,12 +28,21 @@ const any = z.object({}).catchall(z.unknown())
 // face or screen lock); each signing request brings it. Only Sepolia (Ethereum's test network,
 // worthless coins) until the wallet has been reviewed for real money. WDK and ethers are loaded on
 // the first wallet request only (the iPhone, which has no wallet yet, never evaluates them).
-const NETS = { sepolia: { rpc: 'https://ethereum-sepolia-rpc.publicnode.com', chainId: 11155111 } }
+// Ethereum's test network. Fees in USD₮ through Candide's public bundler and paymaster (no key), EIP-7702.
+// Polygon is a Tether Wallet network too, but it has no test USD₮: mainnet only, not enabled here.
+const NETS = {
+  sepolia: {
+    rpc: 'https://ethereum-sepolia-rpc.publicnode.com',
+    chainId: 11155111,
+    gasless: { bundlerUrl: 'https://api.candide.dev/public/v3/11155111', paymasterUrl: 'https://api.candide.dev/public/v3/11155111', paymasterAddress: '0xa8151918eac3818deb713d3dbbb7930329fe86ed', delegationAddress: '0xe6Cae83BdE06E4c305530e199D7217f42808555B', entryPointVersion: '0.8' }
+  }
+}
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/
 // The most a single send may move and cost, checked here too (the app checks first).
 // Tether Wallet tokens only (USD₮, USA₮, XAU₮, Bitcoin). On the test network: USD₮ test token only.
 const TOKENS = { sepolia: { usdt: { address: '0xd077a400968890eacc75cdc901f0356c943e4fdb', decimals: 6, label: 'USD₮', max: 1000n * 10n ** 6n } } }
 let Wallet = null
+let Gasless = null
 async function withAccount (seed, net, fn, maxFee = 10n ** 18n) {
   const n = NETS[net]
   if (!n) throw new Error(`Only the test network is allowed (${Object.keys(NETS).join(', ')}).`)
@@ -57,9 +66,10 @@ const walletHandlers = {
   } }),
   // The address of a phrase (restoring a wallet the user wrote down).
   walletAddress: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ address: await withAccount(req.seed, req.net || 'sepolia', (a) => a.getAddress()) }) }),
-  // Sends a Tether Wallet token (USD₮ on the test network: an ERC-20 transfer), exactly what the user
-  // approved: the token, the address, the amount (base units, decimal string) and the highest fee shown
-  // on the card. Native ETH is never sent: it only pays the network fee.
+  // Sends a Tether Wallet token with no gas token, as Tether Wallet does: the network fee is paid in the
+  // token itself (EIP-7702: the user's own address delegates to a smart account; a paymaster takes the
+  // fee in USD₮). Exactly what the user approved: token, address, amount (base units) and the highest
+  // fee shown on the card, in USD₮ base units. Fees change by the minute: no fixed cap, the card warns.
   walletSendToken: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => {
     const net = req.net || 'sepolia'
     const t = TOKENS[net]?.[String(req.token || '').toLowerCase()]
@@ -70,17 +80,15 @@ const walletHandlers = {
     if (amount <= 0n) throw new Error('Nothing to send.')
     if (amount > t.max) throw new Error(`Test sends are capped at ${t.max / 10n ** BigInt(t.decimals)} ${t.label}.`)
     if (maxFee <= 0n) throw new Error('No network fee was approved.')
-    // The gas limit the app measured for this exact transfer (+20%), and the highest fee the user saw on
-    // the card: what is signed never costs more. No fixed cap on either (fees change by the minute: the
-    // card warns when they are high, the user decides).
-    const gasLimit = BigInt(String(req.gasLimit || 0))
-    if (gasLimit < 21000n) throw new Error('Unusual network gas for a transfer. Not sent.')
-    const maxFeePerGas = maxFee / gasLimit
-    const tip = 1500000000n < maxFeePerGas ? 1500000000n : maxFeePerGas
-    return json(await withAccount(req.seed, net, async (a) => {
-      const r = await a.transfer({ token: t.address, recipient: String(req.to), amount, gasLimit, maxFeePerGas, maxPriorityFeePerGas: tip })
-      return { hash: r.hash, fee: String(r.fee ?? maxFee) }
-    }, maxFee))
+    const n = NETS[net]
+    Gasless ||= (await import('@tetherto/wdk-wallet-evm-7702-gasless')).default
+    if (!Gasless.isValidSeedPhrase(String(req.seed || ''))) throw new Error('The recovery phrase is not valid.')
+    const w = new Gasless(String(req.seed), { chainId: n.chainId, provider: n.rpc, ...n.gasless, paymasterToken: { address: t.address }, transferMaxFee: maxFee, transactionMaxFee: maxFee })
+    try {
+      const a = await w.getAccount(0)
+      const r = await a.transfer({ token: t.address, recipient: String(req.to), amount })
+      return json({ hash: r.hash, fee: String(r.fee ?? maxFee), feeToken: t.label })
+    } finally { try { w._provider?.destroy?.() } catch {} try { w.dispose?.() } catch {} }
   } })
 }
 const json = (v) => JSON.parse(JSON.stringify(v)) // Dates to strings: replies must be plain JSON

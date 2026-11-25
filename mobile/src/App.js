@@ -625,7 +625,7 @@ export default function App () {
   // lock, for this one send; the worker checks the address, amount and fee cap again, then signs.
   // Test network only. Nothing about the wallet goes to the log beyond what happened.
   async function deliverPayment (a) {
-    const v = await vaultOpen(`Send ${a.amount} test ${a.asset}`, `To ${a.to}, ${a.net}. Network fee at most ${a.fee} ETH.`).catch((e) => ({ error: String(e?.message || e) }))
+    const v = await vaultOpen(`Send ${a.amount} test ${a.asset}`, `To ${a.to}, ${a.net}. Network fee at most ${a.fee}, paid in USD₮.`).catch((e) => ({ error: String(e?.message || e) }))
     if (!v?.secret) {
       log(`WALLET not sent: ${v?.error === 'cancelled' ? 'cancelled' : 'vault error'}`)
       add({ k: 'note', text: v?.error === 'cancelled' ? 'Not sent: you cancelled.' : `Not sent: ${v?.error || 'the wallet did not open'}.` })
@@ -634,9 +634,9 @@ export default function App () {
     try {
       await startBare()
       // A send that has not answered in 90 s may still go through: say so, never "not sent".
-      const r = await Promise.race([bare.walletSendToken(v.secret, a.token, a.to, a.units, a.maxFee, a.gasLimit), new Promise((resolve, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 90000))])
+      const r = await Promise.race([bare.walletSendToken(v.secret, a.token, a.to, a.units, a.maxFee), new Promise((resolve, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 90000))])
       log('WALLET sent')
-      add({ k: 'note', text: `Sent ${a.amount} test ${a.asset}. Open the transaction.`, url: `https://sepolia.etherscan.io/tx/${r.hash}` })
+      add({ k: 'note', text: `Sent ${a.amount} test ${a.asset}, fee paid in USD₮. Open the transaction.`, url: `https://jiffyscan.xyz/userOpHash/${r.hash}?network=sepolia` })
       return 'sent'
     } catch (e) {
       const unknown = String(e?.message) === 'TIMEOUT'
@@ -1058,7 +1058,7 @@ export default function App () {
                         <Text style={s.holdUnit}>USD₮</Text>
                       </View>
                       <View style={s.row}>
-                        <Text style={[s.muted, { flex: 1 }]}>{holdings?.error || (holdings?.eth != null ? `${holdings.eth} ETH for network fees` : 'Loading')}</Text>
+                        <Text style={[s.muted, { flex: 1 }]}>{holdings?.error || (holdings?.usdt != null ? 'Network fees paid in USD₮' : 'Loading')}</Text>
                         <Pressable accessibilityRole="button" style={[s.btnSmall, holdings?.loading && s.off]} disabled={!!holdings?.loading} onPress={refreshHoldings}><Text style={s.btnSmallText}>{holdings?.loading ? 'Updating' : 'Refresh'}</Text></Pressable>
                       </View>
                       <View style={s.row}>
@@ -1283,7 +1283,7 @@ function SendCard ({ a, done, onConfirm }) {
         <Text style={s.eSubject}>{a.amount} {a.asset}</Text>
         <Text style={s.eBody} selectable>To {a.to}</Text>
         {a.warn ? <Text style={[s.muted, { color: C.bad }]}>{a.warn}</Text> : null}
-        <Text style={s.muted}>Network fee at most {a.fee} ETH. Your fingerprint, face or screen lock confirms.</Text>
+        <Text style={s.muted}>Network fee at most {a.fee}, paid in USD₮. Your fingerprint, face or screen lock confirms.</Text>
         {done
           ? <Text style={[s.muted, done === 'sent' && { color: C.acc }, done === 'failed' && { color: C.bad }]}>{{ sending: 'Waiting for your fingerprint', sent: 'Sent', failed: 'Not sent', cancelled: 'Cancelled', unknown: 'No answer yet: check before sending again' }[done] || done}</Text>
           : (

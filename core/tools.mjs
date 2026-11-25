@@ -140,7 +140,8 @@ export const TOOLS = {
     def: fn('send_crypto', "Send USD₮ (Tether Wallet tokens only) from the user's own wallet on this phone to a 0x address or a name@tether.me address. The user confirms with their fingerprint before anything is sent", {
       to: { type: 'string', description: 'The 0x address or name@tether.me address, exactly as the user gave it' },
       amount: { type: 'string', description: 'How much, exactly as the user said it' },
-      asset: { type: 'string', description: 'USD₮ unless the user names another Tether token (USA₮, XAU₮, Bitcoin)' }
+      asset: { type: 'string', description: 'USD₮ unless the user names another Tether token (USA₮, XAU₮, Bitcoin)' },
+      network: { type: 'string', enum: ['ethereum', 'polygon'], description: 'Only if the user names one' }
     }, ['to', 'amount'])
   },
   save_contact: {
@@ -224,7 +225,7 @@ const COMPACT = {
   change_event: ['Move, rename, change the place of or cancel a calendar event. The user confirms', { event: 'Which one, as said', new_when: 'Only to move', new_title: 'Only to rename', new_place: 'Only to change the place', cancel: 'true to cancel' }],
   save_contact: ['Add or change a contact: number, email, address, birthday, nickname, company. The user confirms', { name: 'As said', phone: '', email: '', address: '', birthday: 'As said', nickname: '', company: '', replace: 'true if new or changed replaces the old' }],
   wallet_balance: ["USD₮ in the user's own wallet on this phone (test network)", {}],
-  send_crypto: ['Send USD₮ to a 0x or name@tether.me address. The user confirms with a fingerprint', { to: 'Address exactly as given', amount: 'As said', asset: 'USD₮ unless another Tether token is named' }]
+  send_crypto: ['Send USD₮ to a 0x or name@tether.me address. The user confirms with a fingerprint', { to: 'Address exactly as given', amount: 'As said', asset: 'USD₮ unless another Tether token is named', network: 'Only if named' }]
 }
 function compactDef (n) {
   const d = TOOLS[n].def; const c = COMPACT[n]

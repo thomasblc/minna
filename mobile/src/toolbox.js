@@ -141,9 +141,27 @@ function tokenOf (asset) {
 }
 /** The wallet screen: what the wallet holds, as text. { usdt: '12.5', eth: '0.049', at } or throws. */
 export async function walletBalances (address) {
-  const [u, e] = await Promise.all([tokenBalance(USDT.address, address), sepoliaBalance(address)])
-  return { usdt: unitText(u, USDT.decimals), eth: ethShort(e), at: Date.now() }
+  const u = await tokenBalance(USDT.address, address)
+  return { usdt: unitText(u, USDT.decimals), at: Date.now() }
 }
+// The paymaster's USD₮ price of gas (Candide, keyless): how many USD₮ base units one ETH of fees costs.
+const PAYMASTER = { url: 'https://api.candide.dev/public/v3/11155111', entryPoint: '0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108' }
+async function usdtFee (gas) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 10000)
+  try {
+    const [block, tip, pm] = await Promise.all([
+      sepoliaRpc('eth_getBlockByNumber', ['latest', false]), sepoliaRpc('eth_maxPriorityFeePerGas', []).catch(() => '0x3b9aca00'),
+      fetch(PAYMASTER.url, { method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'pm_supportedERC20Tokens', params: [PAYMASTER.entryPoint] }) }).then((r) => r.json())
+    ])
+    const rate = BigInt(pm.result.tokens.find((x) => x.address.toLowerCase() === USDT.address).exchangeRate)
+    const wei = (2n * BigInt(block.baseFeePerGas || '0x0') + BigInt(tip)) * gas * 3n
+    const fee = (wei * rate + 10n ** 18n - 1n) / 10n ** 18n
+    return fee > 10n ? fee : 10n
+  } finally { clearTimeout(t) }
+}
+/** A fee in USD₮ base units, for people: "0.000001" or "0.12". */
+const feeUsdt = (units) => unitText(units, USDT.decimals)
+
 async function tokenBalance (token, address) {
   const data = '0x70a08231' + address.slice(2).toLowerCase().padStart(64, '0') // balanceOf(address)
   return BigInt(await sepoliaRpc('eth_call', [{ to: token, data }, 'latest']))
@@ -548,23 +566,26 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       const address = getState('wallet.address')
       if (!address) return { text: 'There is no wallet on this phone yet: the user can create one in Settings, Wallet.' }
       let usdt, gas
-      try { [usdt, gas] = await Promise.all([tokenBalance(USDT.address, address), sepoliaBalance(address)]) } catch { return { text: 'The test network did not answer. Try again in a moment.', error: true } }
+      try { [usdt] = await Promise.all([tokenBalance(USDT.address, address)]) } catch { return { text: 'The test network did not answer. Try again in a moment.', error: true } }
       const u = unitText(usdt, USDT.decimals)
       return {
-        text: `The wallet holds ${u} test USD₮ on the Sepolia test network, and ${ethShort(gas)} test ETH for network fees.`,
-        cards: [{ type: 'wallet', address, eth: `${u} USD₮`, fee: `${ethShort(gas)} ETH for fees`, net: 'Sepolia test network' }],
+        text: `The wallet holds ${u} test USD₮ on the Sepolia test network. Network fees are paid in USD₮.`,
+        cards: [{ type: 'wallet', address, eth: `${u} USD₮`, fee: 'Fees paid in USD₮', net: 'Sepolia test network' }],
         ...quick(`Your wallet holds ${u} test USD₮, on the Sepolia test network.`)
       }
     },
 
     // Tether Wallet tokens only: USD₮ (USA₮, XAU₮ and Bitcoin exist in Tether Wallet but have no test
     // token here). Recipients: a 0x address, or a name@tether.me Tether Wallet address (looked up, see below).
-    async send_crypto ({ to, amount, asset = 'USD₮' }, ctx) {
+    async send_crypto ({ to, amount, asset = 'USD₮', network = '' }, ctx) {
       // A refusal is said as written (core/agent.mjs r.refuse).
       const no = (en, extra = {}) => ({ text: en, refuse: { en }, ...extra })
       const from = getState('wallet.address')
       if (!from) return no('There is no wallet on this phone yet. Create one in Settings, Wallet.')
       const kind = tokenOf(asset)
+      // Tether Wallet's networks for this proof of concept: Ethereum and Polygon. Polygon has no test USD₮.
+      const net = /polygon|matic/i.test(`${network} ${ctx?.heardRaw || ''}`) ? 'polygon' : 'ethereum'
+      if (net === 'polygon') return no('Polygon has no test USD₮: on the test network, USD₮ goes over Ethereum. Polygon is ready for real USD₮ only.')
       if (kind === 'other') return no('Only Tether Wallet tokens can be sent: USD₮, USA₮, XAU₮ and Bitcoin.')
       if (kind !== 'usdt') return no(`${kind} has no test token here: on the test network, only USD₮ can be sent.`)
       // The address and the amount must be the user's own, from this request or the one just before:
@@ -595,27 +616,25 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       if (units == null || units <= 0n) return no('How many USD₮?')
       if (!saidAmounts(words.split(addr).join(' ').replace(/0x[0-9a-fA-F]+/g, ' '), USDT.decimals).some((w) => w === units)) return no('How many USD₮ should I send? Say the amount.')
       if (units > USDT.max) return no('Test sends are capped at 1,000 USD₮.')
-      // The gas this exact transfer needs, asked to the network (this proxy token takes about 150,000,
-      // not the 50,000 of a plain ERC-20), plus 20%: the signed limit. Too little gas fails and still costs the fee.
-      let have, gas, maxFee, gasLimit
+      // No gas token, as in Tether Wallet: the network fee is paid in USD₮ (EIP-7702 + a paymaster, see
+      // the worker). Its highest value: up to 1,000,000 gas (the first send also activates the account)
+      // at 3x the current price, in USD₮ at the paymaster's own rate, at least 0.00001 USD₮ (WDK rounds a
+      // fee up to one base unit and refuses one that reaches the maximum). The network takes less when it can.
+      let have, maxFee
       try {
-        const data = '0xa9059cbb' + addr.slice(2).toLowerCase().padStart(64, '0') + units.toString(16).padStart(64, '0') // transfer(to, amount)
-        ;[have, gas] = await Promise.all([tokenBalance(USDT.address, from), sepoliaBalance(from)])
-        // Checked before the estimate: a transfer above the balance makes the estimate fail.
+        ;[have] = await Promise.all([tokenBalance(USDT.address, from)])
         if (have < units) return no(`Not enough USD₮ in the wallet: it holds ${unitText(have, USDT.decimals)} test USD₮.`)
-        gasLimit = (BigInt(await sepoliaRpc('eth_estimateGas', [{ from, to: USDT.address, data }])) * 12n) / 10n
-        maxFee = await sepoliaMaxFee(gasLimit)
-      } catch { return no('The test network did not answer, or would refuse this transfer. Try again in a moment.', { error: true }) }
-      if (have < units) return no(`Not enough USD₮ in the wallet: it holds ${unitText(have, USDT.decimals)} test USD₮.`)
-      if (gas < maxFee) return no(`Not enough test ETH to pay the network fee: it needs up to ${ethShort(maxFee)} ETH.`)
+        maxFee = await usdtFee(1000000n)
+      } catch { return no('The test network did not answer. Try again in a moment.', { error: true }) }
+      if (have < units + maxFee) return no(`Not enough USD₮ for this amount and the network fee: the wallet holds ${unitText(have, USDT.decimals)} test USD₮.`)
+      // Fees change by the minute: never a cap that blocks; a warning when the fee is high, the user decides.
+      const feeText = feeUsdt(maxFee)
+      const warn = maxFee > 10n ** 6n ? `The network fee is high right now: up to ${feeText} USD₮.` : null
       const amountText = unitText(units, USDT.decimals)
-      // Network fees change by the minute: never a cap that blocks, a warning on the card when they are high,
-      // and the user decides (Thomas, 2026-11-25). What is signed is still at most the fee shown.
-      const warn = maxFee > 10n ** 15n ? `The network fee is high right now: up to ${ethShort(maxFee)} ETH.` : null
-      const summary = `Send ${amountText} test USD₮ to ${addr.slice(0, 10)}…${addr.slice(-8)}? Network fee at most ${ethShort(maxFee)} ETH.${warn ? ' High right now.' : ''} You confirm with your fingerprint.`
+      const summary = `Send ${amountText} test USD₮ to ${addr.slice(0, 10)}…${addr.slice(-8)}? Network fee at most ${feeText} USD₮, paid in USD₮.${warn ? ' High right now.' : ''} You confirm with your fingerprint.`
       return {
         text: `Waiting for the user to confirm: ${amountText} test USD₮.`,
-        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', token: 'usdt', asset: 'USD₮', to: addr, handle: addr, units: String(units), amount: amountText, gasLimit: String(gasLimit), maxFee: String(maxFee), fee: ethShort(maxFee), warn, net: 'Sepolia test network', summary }
+        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', token: 'usdt', asset: 'USD₮', to: addr, handle: addr, units: String(units), amount: amountText, maxFee: String(maxFee), fee: `${feeText} USD₮`, warn, net: 'Sepolia test network', summary }
       }
     },
 
