@@ -1,8 +1,12 @@
 // Jarvis on a phone. The agent loop is the Mac's (core/agent.mjs), with the phone's own tools and
 // only the models this phone has room for (src/features.js).
 import { useEffect, useRef, useState, useCallback } from 'react'
-import { SafeAreaView, View, Text, TextInput, Pressable, ScrollView, StyleSheet, Modal, Switch, Linking, KeyboardAvoidingView, Platform, AppState, Image, PermissionsAndroid, Share } from 'react-native'
+import { SafeAreaView, View, Text, TextInput, Pressable, ScrollView, StyleSheet, Modal, Switch, Linking, KeyboardAvoidingView, Platform, AppState, Image, PermissionsAndroid, Share, useColorScheme } from 'react-native'
 import { StatusBar } from 'expo-status-bar'
+import { useFonts } from 'expo-font'
+import MaterialIcons from '@expo/vector-icons/MaterialIcons'
+import { colorModes, fontFiles, type, scale, radius, overlay } from './theme'
+import { galleryItems } from './gallery'
 import { useAudioRecorder } from 'expo-audio'
 import * as SMS from 'expo-sms'
 import * as ImagePicker from 'expo-image-picker'
@@ -27,7 +31,12 @@ import * as SecureStore from 'expo-secure-store'
 import { File } from 'expo-file-system'
 import { RECORDING, micAllowed, audioMode, cleanWav, readFile, play, stopPlaying, wav, wavPath } from './audio'
 
-const C = { bg: '#0d110f', card: '#171b17', raised: '#1f241f', line: '#2a312b', text: '#ECF1EE', muted: '#9aa59d', acc: '#16E3C1', bad: '#ff7a6b', ink: '#0d110f' }
+// Colours and styles come from the QVAC Library 2.0 tokens (src/theme.js), in Dark (default) or Light.
+// App sets C and s for the current mode at the start of each render; every component below is drawn
+// inside that render, so they all read the same mode.
+const paletteFor = (m) => { const k = colorModes[m]; return { mode: m, k, bg: k.Surface.page, card: k.Surface['primary-elevated'], raised: k.Surface.primary, line: k.Border.primary, text: k.Text['body-primary'], muted: k.Text['body-secondary'], acc: k.Text.action, bad: k.Text.error, ink: k.Text['on-action'] } }
+const THEMES = Object.fromEntries(['dark', 'light'].map((m) => { const c = paletteFor(m); return [m, { C: c, s: makeStyles(c) }] }))
+let { C, s } = THEMES.dark
 
 const args = (() => { try { return launchArgs() } catch { return [] } })()
 // A fatal JS error is written to jarvis.log before the app stops: the iOS crash report only says
@@ -238,8 +247,13 @@ const toolsNow = () => toolbox.names.filter((n) => (mailBox.connected() || !['re
 const crashed = recoverFromCrash()
 
 export default function App () {
+  const [fontsReady] = useFonts(fontFiles)
+  const system = useColorScheme()
+  const [look, setLookRaw] = useState(getState('ui.look', 'dark')) // 'dark' | 'light' | 'system'
+  const setLook = (v) => { setLookRaw(v); setState('ui.look', v) }
+  ;({ C, s } = THEMES[look === 'system' ? (system === 'light' ? 'light' : 'dark') : look])
   const [features, setFeatures] = useState(getStatus())
-  const [items, setItems] = useState(crashed ? [{ k: 'note', text: `${FEATURES[crashed].label} was turned off: it stopped Jarvis last time.` }] : [])
+  const [items, setItems] = useState(arg('gallery', '') ? galleryItems(arg('gallery')) : crashed ? [{ k: 'note', text: `${FEATURES[crashed].label} was turned off: it stopped Jarvis last time.` }] : [])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [photo, setPhoto] = useState(null) // { uri, path } of the photo the next request is about
@@ -1006,41 +1020,82 @@ export default function App () {
 
   const ready = features.brain?.state === 'ready'
   const loadingLine = Object.entries(features).find(([, f]) => f.state === 'loading')
+  // Fonts are bundled (Geist); wait for them so text never flashes in another font.
+  if (!fontsReady) return <View style={s.page} />
+  const typed = input.trim().length > 0
   return (
     <SafeAreaView style={[s.page, Platform.OS === 'android' && bars]}>
-      <StatusBar style="light" />
+      <StatusBar style={C.mode === 'dark' ? 'light' : 'dark'} />
       <View style={s.top}>
-        <Text style={s.h1}>Jarvis</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Settings" style={s.iconBtn} onPress={() => setSettings(true)}><Text style={s.iconText}>Settings</Text></Pressable>
+        <Text style={s.h1} accessibilityRole="header">Jarvis</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel="Settings" hitSlop={4} style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn]} onPress={() => setSettings(true)}><MaterialIcons name="tune" size={20} color={C.text} /></Pressable>
       </View>
-      {loadingLine ? <Text style={s.loading}>Loading {FEATURES[loadingLine[0]].detail} {loadingLine[1].pct || 0}%</Text> : null}
+      {loadingLine
+        ? (
+          <View style={s.loadRow}>
+            <Text style={s.loading} numberOfLines={1}>Loading {FEATURES[loadingLine[0]].detail}</Text>
+            <View style={s.track}><View style={[s.trackFill, { width: `${Math.min(100, loadingLine[1].pct || 0)}%` }]} /></View>
+            <Text style={s.loadPct}>{loadingLine[1].pct || 0}%</Text>
+          </View>
+          )
+        : null}
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
-        <ScrollView ref={scroller} contentContainerStyle={s.list} onContentSizeChange={() => scroller.current?.scrollToEnd({ animated: true })}>
-          {!items.length && ready ? <Text style={s.empty}>Ask about the weather, a route, a contact, or anything.</Text> : null}
-          {items.map((it, i) => <Item key={i} it={it} onConfirm={confirm} />)}
-          {busy ? <Text style={s.muted}>Thinking</Text> : null}
-        </ScrollView>
-        {photo ? <View style={s.attached}><Image source={{ uri: photo.uri }} style={s.thumbSmall} /><Text style={[s.muted, { flex: 1 }]}>Photo added</Text><Pressable accessibilityRole="button" accessibilityLabel="Remove the photo" style={s.iconBtn} onPress={() => { setPhoto(null); ctx.current.photo = null }}><Text style={s.iconText}>Remove</Text></Pressable></View> : null}
-        <View style={s.bar}>
-          {['ready', 'standby'].includes(features.eyes?.state)
-            ? <Pressable accessibilityRole="button" accessibilityLabel="Add a photo" style={s.photoBtn} onPress={pickPhoto} disabled={!ready || busy}><Text style={s.micText}>Photo</Text></Pressable>
+        <ScrollView ref={scroller} contentContainerStyle={[s.list, !items.length && s.listEmpty]} onContentSizeChange={() => scroller.current?.scrollToEnd({ animated: true })}>
+          {!items.length && ready
+            ? (
+              <View style={s.emptyBox}>
+                <MaterialIcons name="graphic-eq" size={32} color={C.acc} />
+                <Text style={s.emptyTitle}>Hold Talk and ask</Text>
+                <Text style={s.empty}>Weather, a route, a contact, a message</Text>
+              </View>
+              )
             : null}
-          <TextInput style={s.input} value={input} onChangeText={setInput} placeholder={ready ? 'Ask Jarvis' : 'Loading the brain'} placeholderTextColor={C.muted} editable={ready && !busy} onSubmitEditing={() => { const t = input; setInput(''); ask(t) }} returnKeyType="send" />
+          {items.map((it, i) => <Item key={i} it={it} onConfirm={confirm} />)}
+          {busy ? <Text style={s.thinking}>Thinking</Text> : null}
+        </ScrollView>
+        <View style={s.composer}>
+          {photo
+            ? (
+              <View style={s.attached}>
+                <Image source={{ uri: photo.uri }} style={s.thumbSmall} />
+                <Text style={[s.muted, { flex: 1 }]}>Photo added</Text>
+                <Pressable accessibilityRole="button" accessibilityLabel="Remove the photo" style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn]} onPress={() => { setPhoto(null); ctx.current.photo = null }}><MaterialIcons name="close" size={20} color={C.text} /></Pressable>
+              </View>
+              )
+            : null}
+          <View style={s.bar}>
+            {['ready', 'standby'].includes(features.eyes?.state)
+              ? <Pressable accessibilityRole="button" accessibilityLabel="Add a photo" style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn, (!ready || busy) && s.off]} onPress={pickPhoto} disabled={!ready || busy}><MaterialIcons name="add-photo-alternate" size={20} color={C.text} /></Pressable>
+              : null}
+            <TextInput style={s.input} value={input} onChangeText={setInput} placeholder={ready ? 'Ask Jarvis' : 'Loading the brain'} placeholderTextColor={C.muted} editable={ready && !busy} onSubmitEditing={() => { const t = input; setInput(''); ask(t) }} returnKeyType="send" cursorColor={C.acc} selectionColor={C.acc} accessibilityLabel="Message Jarvis" />
+            {typed
+              ? <Pressable accessibilityRole="button" accessibilityLabel="Send" style={({ pressed }) => [s.sendBtn, pressed && s.sendBtnOn, (!ready || busy) && s.off]} disabled={!ready || busy} onPress={() => { const t = input; setInput(''); ask(t) }}><MaterialIcons name="arrow-upward" size={20} color={C.ink} /></Pressable>
+              : null}
+          </View>
           {/* 'loading' too: the button must not unmount under a finger while TranscribePsy loads */}
-          {['ready', 'standby', 'loading'].includes(features.ears?.state)
-            ? <Pressable accessibilityRole="button" accessibilityLabel="Hold to talk" style={[s.mic, listening && s.micOn]} onPressIn={startListening} onPressOut={() => stopListening()} disabled={!ready || busy}><Text style={[s.micText, listening && { color: C.ink }]}>{listening ? 'Listening' : 'Talk'}</Text></Pressable>
+          {(['ready', 'standby', 'loading'].includes(features.ears?.state) || arg('gallery', '')) && !typed
+            ? (
+              <Pressable accessibilityRole="button" accessibilityLabel="Hold to talk" accessibilityState={{ disabled: !ready || busy }} style={[s.mic, listening && s.micOn, (!ready || busy) && s.micOff]} onPressIn={startListening} onPressOut={() => stopListening()} disabled={!ready || busy}>
+                <MaterialIcons name={listening ? 'graphic-eq' : 'mic'} size={20} color={(!ready || busy) ? C.k.Text.disabled : C.ink} />
+                <Text style={[s.micText, (!ready || busy) && { color: C.k.Text.disabled }]}>{listening ? 'Listening' : busy ? 'Working' : 'Hold to talk'}</Text>
+              </Pressable>
+              )
             : null}
         </View>
       </KeyboardAvoidingView>
       <Modal visible={settings} animationType="slide" transparent onRequestClose={() => setSettings(false)}>
-        <KeyboardAvoidingView style={{ flex: 1, justifyContent: 'flex-end' }} behavior="padding">
+        <KeyboardAvoidingView style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: overlay }} behavior="padding">
         <ScrollView style={{ flexGrow: 0, maxHeight: '90%' }} contentContainerStyle={s.sheet} keyboardShouldPersistTaps="handled">
+          <View style={s.sheetHead}>
+            <Text style={s.h2} accessibilityRole="header">Settings</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="Close settings" style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn]} onPress={() => setSettings(false)}><MaterialIcons name="close" size={20} color={C.text} /></Pressable>
+          </View>
           {Platform.OS === 'android'
             ? (
-              <View style={s.seg} accessibilityRole="tablist">
+              <View style={s.tabs} accessibilityRole="tablist">
                 {[['phone', 'Phone'], ['wallet', 'Wallet']].map(([k, label]) => (
-                  <Pressable key={k} accessibilityRole="tab" accessibilityState={{ selected: tab === k }} style={[s.segBtn, tab === k && s.segOn]} onPress={() => setTab(k)}>
-                    <Text style={[s.segText, tab === k && s.segTextOn]}>{label}</Text>
+                  <Pressable key={k} accessibilityRole="tab" accessibilityState={{ selected: tab === k }} style={[s.tab, tab === k && s.tabOn]} onPress={() => setTab(k)}>
+                    <Text style={[s.tabText, tab === k && s.tabTextOn]}>{label}</Text>
                   </Pressable>
                 ))}
               </View>
@@ -1063,8 +1118,8 @@ export default function App () {
                       </View>
                       <View style={s.row}>
                         <Text style={[s.muted, { flex: 1 }]} numberOfLines={1}>{`${wallet.address.slice(0, 8)}…${wallet.address.slice(-6)}`}</Text>
-                        <Pressable accessibilityRole="button" style={s.btnSmall} onPress={() => Share.share({ message: wallet.address })}><Text style={s.btnSmallText}>Share</Text></Pressable>
-                        <Pressable accessibilityRole="link" style={s.btnSmall} onPress={() => Linking.openURL(`https://sepolia.etherscan.io/address/${wallet.address}`)}><Text style={s.btnSmallText}>Explorer</Text></Pressable>
+                        <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => Share.share({ message: wallet.address })}><Text style={s.btnSmallText}>Share</Text></Pressable>
+                        <Pressable accessibilityRole="link" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => Linking.openURL(`https://sepolia.etherscan.io/address/${wallet.address}`)}><Text style={s.btnSmallText}>Explorer</Text></Pressable>
                       </View>
                     </View>
                     )
@@ -1079,7 +1134,7 @@ export default function App () {
                     {wallet.error ? <Text style={s.err}>{wallet.error}</Text> : null}
                   </View>
                   {wallet.address || vaultStatus().exists
-                    ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={walletRemove}><Text style={s.btnSmallText}>{wallet.confirmDrop ? 'Tap to remove' : 'Remove'}</Text></Pressable>
+                    ? <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={walletRemove}><Text style={[s.btnSmallText, { color: C.bad }]}>{wallet.confirmDrop ? 'Tap to remove' : 'Remove'}</Text></Pressable>
                     : <Pressable accessibilityRole="button" style={[s.btnSmall, wallet.busy && s.off]} disabled={wallet.busy} onPress={walletSetup}><Text style={s.btnSmallText}>{wallet.busy ? 'Creating' : 'Create'}</Text></Pressable>}
                 </View>
                 {wallet.phrase
@@ -1088,11 +1143,11 @@ export default function App () {
                       <Text style={s.rowTitle}>Your recovery phrase</Text>
                       <Text style={s.muted}>Write these 12 words on paper. They are the only way back if the phone or its screen lock changes. Never share them.</Text>
                       <Text style={s.eSubject}>{wallet.phrase}</Text>
-                      <Pressable accessibilityRole="button" style={s.btn} onPress={() => setWallet((w) => ({ ...w, phrase: null }))}><Text style={s.btnText}>I wrote them down</Text></Pressable>
+                      <Pressable accessibilityRole="button" style={({ pressed }) => [s.btn, pressed && s.btnOn]} onPress={() => setWallet((w) => ({ ...w, phrase: null }))}><Text style={s.btnText}>I wrote them down</Text></Pressable>
                     </View>
                     )
                   : wallet.address
-                    ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={walletShowPhrase}><Text style={s.btnSmallText}>Show recovery phrase</Text></Pressable>
+                    ? <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={walletShowPhrase}><Text style={s.btnSmallText}>Show recovery phrase</Text></Pressable>
                     : wallet.restore != null
                       ? (
                         <View style={{ gap: 6 }}>
@@ -1100,7 +1155,7 @@ export default function App () {
                           <Pressable accessibilityRole="button" style={[s.btn, wallet.busy && s.off]} disabled={wallet.busy} onPress={walletRestore}><Text style={s.btnText}>Restore</Text></Pressable>
                         </View>
                         )
-                      : <Pressable accessibilityRole="button" style={s.btnSmall} onPress={() => setWallet((w) => ({ ...w, restore: '' }))}><Text style={s.btnSmallText}>Restore from 12 words</Text></Pressable>}
+                      : <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => setWallet((w) => ({ ...w, restore: '' }))}><Text style={s.btnSmallText}>Restore from 12 words</Text></Pressable>}
               </View>
               )
             : null}
@@ -1108,14 +1163,14 @@ export default function App () {
               )
             : (
               <View>
-          <Text style={s.h2}>On this phone</Text>
+          <Text style={[s.h3, { marginTop: 0 }]}>On this phone</Text>
           {Object.entries(FEATURES).filter(([, f]) => !f.hidden).map(([name, f]) => (
             <View key={name} style={s.row}>
               <View style={{ flex: 1 }}>
                 <Text style={s.rowTitle}>{f.label}</Text>
                 <Text style={s.muted}>{f.detail}, {stateText(features[name])}</Text>
               </View>
-              {f.required ? null : <Switch value={enabled(name)} onValueChange={(v) => setEnabled(name, v)} trackColor={{ true: C.acc }} />}
+              {f.required ? null : <Switch value={enabled(name)} onValueChange={(v) => setEnabled(name, v)} trackColor={{ true: C.k.Surface.highlighted, false: C.raised }} thumbColor={C.k.Surface.knob} ios_backgroundColor={C.raised} accessibilityLabel={f.label} />}
             </View>
           ))}
           <Text style={s.h3}>Apps</Text>
@@ -1124,7 +1179,7 @@ export default function App () {
               <Text style={s.rowTitle}>WhatsApp</Text>
               <Text style={s.muted}>{waLine}</Text>
             </View>
-            {waAction ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={waAction.run}><Text style={s.btnSmallText}>{waAction.label}</Text></Pressable> : null}
+            {waAction ? <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={waAction.run}><Text style={s.btnSmallText}>{waAction.label}</Text></Pressable> : null}
           </View>
           <View style={s.row}>
             <View style={{ flex: 1 }}>
@@ -1132,15 +1187,15 @@ export default function App () {
               <Text style={s.muted}>{mailConf ? mailConf.address : 'Not connected'}</Text>
             </View>
             {mailConf
-              ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={async () => { await mailBox.disconnect(); setMailConf(null); ctx.current.tools = toolsNow(); ctx.current.me = null }}><Text style={s.btnSmallText}>Disconnect</Text></Pressable>
-              : !mailForm ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={() => setMailForm({ step: 'address', address: '', password: '' })}><Text style={s.btnSmallText}>Connect</Text></Pressable> : null}
+              ? <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={async () => { await mailBox.disconnect(); setMailConf(null); ctx.current.tools = toolsNow(); ctx.current.me = null }}><Text style={s.btnSmallText}>Disconnect</Text></Pressable>
+              : !mailForm ? <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => setMailForm({ step: 'address', address: '', password: '' })}><Text style={s.btnSmallText}>Connect</Text></Pressable> : null}
           </View>
           {mailForm && !mailConf
             ? (
               <View style={{ gap: 8 }}>
                 <TextInput style={s.formInput} value={mailForm.address} onChangeText={(v) => setMailForm({ ...mailForm, address: v, step: 'address', error: null })} placeholder="Email address" placeholderTextColor={C.muted} autoCapitalize="none" keyboardType="email-address" autoComplete="email" />
                 {mailForm.step === 'password' && mailForm.help
-                  ? <Pressable accessibilityRole="link" accessibilityLabel="Create an app password on your provider's site" style={s.btnSmall} onPress={() => Linking.openURL(mailForm.help)}><Text style={s.btnSmallText}>Create app password</Text></Pressable>
+                  ? <Pressable accessibilityRole="link" accessibilityLabel="Create an app password on your provider's site" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => Linking.openURL(mailForm.help)}><Text style={s.btnSmallText}>Create app password</Text></Pressable>
                   : null}
                 {mailForm.step === 'password'
                   ? <TextInput style={s.formInput} value={mailForm.password} onChangeText={(v) => setMailForm({ ...mailForm, password: v })} placeholder="xxxx xxxx xxxx xxxx" placeholderTextColor={C.muted} secureTextEntry autoCapitalize="none" accessibilityLabel="App password" />
@@ -1177,8 +1232,8 @@ export default function App () {
               )
             : (
               <View style={[s.row, { gap: 8 }]}>
-                <Pressable accessibilityRole="button" style={s.btnSmall} onPress={() => setFriendCode({ inviting: true, name: '' })} disabled={friendCode?.busy}><Text style={s.btnSmallText}>Invite</Text></Pressable>
-                <Pressable accessibilityRole="button" style={s.btnSmall} onPress={() => setFriendCode({ input: '' })}><Text style={s.btnSmallText}>Add a code</Text></Pressable>
+                <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => setFriendCode({ inviting: true, name: '' })} disabled={friendCode?.busy}><Text style={s.btnSmallText}>Invite</Text></Pressable>
+                <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => setFriendCode({ input: '' })}><Text style={s.btnSmallText}>Add a code</Text></Pressable>
               </View>
               )}
           <Text style={s.h3}>Access</Text>
@@ -1187,13 +1242,21 @@ export default function App () {
               <Text style={[s.rowTitle, { flex: 1 }]}>{p.label}</Text>
               {perms[k] === 'on'
                 ? <Text style={s.muted}>On</Text>
-                : <Pressable accessibilityRole="button" style={s.btnSmall} onPress={() => allow(k)}><Text style={s.btnSmallText}>{perms[k] === 'denied' ? 'Open Settings' : 'Allow'}</Text></Pressable>}
+                : <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => allow(k)}><Text style={s.btnSmallText}>{perms[k] === 'denied' ? 'Open Settings' : 'Allow'}</Text></Pressable>}
             </View>
           ))}
+          <Text style={s.h3}>Appearance</Text>
+          <View style={s.seg} accessibilityRole="radiogroup">
+            {[['dark', 'Dark'], ['light', 'Light'], ['system', 'System']].map(([k, label]) => (
+              <Pressable key={k} accessibilityRole="radio" accessibilityState={{ selected: look === k }} style={[s.segBtn, look === k && s.segOn]} onPress={() => setLook(k)}>
+                <Text style={[s.segText, look === k && s.segTextOn]}>{label}</Text>
+              </Pressable>
+            ))}
+          </View>
           {mem ? <Text style={s.muted}>{Math.round(mem.footprintMB)} MB used, {Math.round(mem.availableMB)} MB left of {(mem.totalMB / 1024).toFixed(0)} GB</Text> : null}
               </View>
               )}
-          <Pressable accessibilityRole="button" style={s.btn} onPress={() => setSettings(false)}><Text style={s.btnText}>Done</Text></Pressable>
+          <Pressable accessibilityRole="button" style={({ pressed }) => [s.btn, pressed && s.btnOn]} onPress={() => setSettings(false)}><Text style={s.btnText}>Done</Text></Pressable>
         </ScrollView>
         </KeyboardAvoidingView>
       </Modal>
@@ -1263,8 +1326,8 @@ function PimCard ({ a, done, onConfirm }) {
         ? <Text style={[s.muted, done === 'sent' && { color: C.acc }, done === 'failed' && { color: C.bad }]}>{{ sending: 'Saving', sent: cal && a.kind === 'cancel' ? 'Cancelled' : 'Saved', failed: 'Not saved', cancelled: 'Not changed' }[done] || 'Confirmed'}</Text>
         : (
           <View style={s.confirm}>
-            <Pressable accessibilityRole="button" style={s.btn} onPress={() => onConfirm(a, true)}><Text style={s.btnText}>{cal && a.kind === 'cancel' ? 'Cancel it' : 'Save'}</Text></Pressable>
-            <Pressable accessibilityRole="button" style={s.btnGhost} onPress={() => onConfirm(a, false)}><Text style={s.btnGhostText}>{cal && a.kind === 'cancel' ? 'Keep it' : 'Cancel'}</Text></Pressable>
+            <Pressable accessibilityRole="button" style={({ pressed }) => [s.cNo, pressed && s.btnSmallOn]} onPress={() => onConfirm(a, false)}><Text style={s.btnGhostText}>{cal && a.kind === 'cancel' ? 'Keep it' : 'Cancel'}</Text></Pressable>
+            <Pressable accessibilityRole="button" style={({ pressed }) => [s.cYes, pressed && s.btnOn]} onPress={() => onConfirm(a, true)}><Text style={s.btnText}>{cal && a.kind === 'cancel' ? 'Cancel it' : 'Save'}</Text></Pressable>
           </View>
           )}
     </View>
@@ -1288,8 +1351,8 @@ function SendCard ({ a, done, onConfirm }) {
           ? <Text style={[s.muted, done === 'sent' && { color: C.acc }, done === 'failed' && { color: C.bad }]}>{{ sending: 'Waiting for your fingerprint', sent: 'Sent', failed: 'Not sent', cancelled: 'Cancelled', unknown: 'No answer yet: check before sending again' }[done] || done}</Text>
           : (
             <View style={s.confirm}>
-              <Pressable accessibilityRole="button" style={s.btn} onPress={() => onConfirm(a, true)}><Text style={s.btnText}>Send</Text></Pressable>
-              <Pressable accessibilityRole="button" style={s.btnGhost} onPress={() => onConfirm(a, false)}><Text style={s.btnGhostText}>Cancel</Text></Pressable>
+              <Pressable accessibilityRole="button" style={({ pressed }) => [s.cNo, pressed && s.btnSmallOn]} onPress={() => onConfirm(a, false)}><Text style={s.btnGhostText}>Cancel</Text></Pressable>
+              <Pressable accessibilityRole="button" style={({ pressed }) => [s.cYes, pressed && s.btnOn]} onPress={() => onConfirm(a, true)}><Text style={s.btnText}>Send</Text></Pressable>
             </View>
             )}
       </View>
@@ -1315,8 +1378,8 @@ function SendCard ({ a, done, onConfirm }) {
         ? <Text style={[s.muted, done === 'sent' && { color: C.acc }, done === 'failed' && { color: C.bad }]}>{{ sending: 'Sending', sent: 'Sent', opened: 'Opened to send', failed: 'Not sent', cancelled: 'Cancelled' }[done] || 'Confirmed'}</Text>
         : (
           <View style={s.confirm}>
-            <Pressable accessibilityRole="button" style={s.btn} onPress={() => onConfirm(a, true)}><Text style={s.btnText}>Send</Text></Pressable>
-            <Pressable accessibilityRole="button" style={s.btnGhost} onPress={() => onConfirm(a, false)}><Text style={s.btnGhostText}>Cancel</Text></Pressable>
+            <Pressable accessibilityRole="button" style={({ pressed }) => [s.cNo, pressed && s.btnSmallOn]} onPress={() => onConfirm(a, false)}><Text style={s.btnGhostText}>Cancel</Text></Pressable>
+            <Pressable accessibilityRole="button" style={({ pressed }) => [s.cYes, pressed && s.btnOn]} onPress={() => onConfirm(a, true)}><Text style={s.btnText}>Send</Text></Pressable>
           </View>
           )}
     </View>
@@ -1333,7 +1396,7 @@ function Item ({ it, onConfirm }) {
       {it.pending || it.sent
         ? <SendCard a={it.pending || it.sent} done={it.pending ? null : it.done} onConfirm={onConfirm} />
         : it.done ? <Text style={s.muted}>{{ sending: 'Sending', sent: 'Sent', opened: 'Opened to send', failed: 'Not sent', cancelled: 'Cancelled' }[it.done] || 'Confirmed'}</Text> : null}
-      {it.ms ? <Text style={s.meta}>{(it.ms / 1000).toFixed(1)} s{it.tools?.length ? `, ${it.tools.join(', ')}` : ''}</Text> : null}
+      {it.ms ? <Text style={s.meta}>{(it.ms / 1000).toFixed(1)} s</Text> : null}
     </View>
   )
 }
@@ -1512,105 +1575,136 @@ function Card ({ c }) {
   return null
 }
 
-const s = StyleSheet.create({
-  page: { flex: 1, backgroundColor: C.bg },
-  top: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 8, paddingBottom: 8 },
-  h1: { color: C.text, fontSize: 24, fontWeight: '600', flex: 1 },
-  h2: { color: C.text, fontSize: 20, fontWeight: '600', marginBottom: 8 },
-  iconBtn: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12 },
-  iconText: { color: C.acc, fontSize: 16 },
-  loading: { color: C.muted, fontSize: 13, paddingHorizontal: 16 },
-  list: { padding: 16, gap: 12 },
-  empty: { color: C.muted, fontSize: 16, textAlign: 'center', marginTop: 64 },
-  user: { alignSelf: 'flex-end', backgroundColor: C.raised, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8, maxWidth: '85%' },
-  userText: { color: C.text, fontSize: 16, lineHeight: 22 },
-  jarvis: { gap: 8 },
-  answer: { color: C.text, fontSize: 16, lineHeight: 24 },
-  meta: { color: C.muted, fontSize: 12 },
-  muted: { color: C.muted, fontSize: 13 },
-  card: { backgroundColor: C.card, borderColor: C.line, borderWidth: 1, borderRadius: 12, padding: 12, gap: 4 },
-  chat: { padding: 0, gap: 0, overflow: 'hidden' },
-  evTime: { color: C.acc, fontSize: 13, lineHeight: 18, width: 48, fontVariant: ['tabular-nums'] },
-  was: { color: C.muted, textDecorationLine: 'line-through' },
-  change: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
-  changeKey: { color: C.muted, fontSize: 13, lineHeight: 20, width: 72 },
-  eHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
-  eFrom: { color: C.text, fontSize: 14, lineHeight: 20, fontWeight: '500' },
-  eAddr: { color: C.muted, fontSize: 12, lineHeight: 16 },
-  eTime: { color: C.muted, fontSize: 12, lineHeight: 16 },
-  eSubject: { color: C.text, fontSize: 16, lineHeight: 24, fontWeight: '500', marginVertical: 8 },
-  eDot: { color: C.acc, fontSize: 10 },
-  eBodyBox: { maxHeight: 320 },
-  eBody: { color: C.text, fontSize: 14, lineHeight: 20 },
-  eList: { paddingVertical: 4, paddingHorizontal: 16, gap: 0 },
-  eRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8 },
-  eRowLine: { borderTopWidth: 1, borderColor: C.line },
-  eRowSubject: { color: C.muted, fontSize: 13, lineHeight: 20 },
-  chatHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 8, borderBottomWidth: 1, borderColor: C.line },
-  chatApp: { color: C.text, fontSize: 13, lineHeight: 20, fontWeight: '500' },
-  chatAppWa: { color: '#25d366' },
-  chatTitle: { color: C.muted, fontSize: 13, lineHeight: 20, flexShrink: 1 },
-  bubbles: { maxHeight: 420, backgroundColor: C.bg },
-  bubblesIn: { padding: 12, gap: 8 },
-  bubble: { maxWidth: '80%', alignSelf: 'flex-start', backgroundColor: C.raised, borderRadius: 12, borderBottomLeftRadius: 4, paddingHorizontal: 12, paddingVertical: 8 },
-  bubbleMine: { alignSelf: 'flex-end', backgroundColor: '#095b4d', borderBottomLeftRadius: 12, borderBottomRightRadius: 4 },
-  bMeta: { color: C.muted, fontSize: 11, lineHeight: 16, marginBottom: 4 },
-  bMetaMine: { color: '#b9e9df' },
-  bText: { color: C.text, fontSize: 14, lineHeight: 20 },
-  cardTitle: { color: C.text, fontSize: 14, fontWeight: '600' },
-  big: { color: C.acc, fontSize: 30, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  confirm: { flexDirection: 'row', gap: 8 },
-  wHead: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingBottom: 8, borderBottomWidth: 1, borderColor: C.line, marginBottom: 4 },
-  wPlace: { color: C.text, fontSize: 16, lineHeight: 24, fontWeight: '500' },
-  wDesc: { color: C.muted, fontSize: 13, lineHeight: 20 },
-  wNow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  wTemp: { color: C.text, fontSize: 36, lineHeight: 44, fontVariant: ['tabular-nums'] },
-  wDay: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 36 },
-  wLabel: { color: C.text, fontSize: 14, lineHeight: 20, flex: 1 },
-  wRain: { color: '#6fb7ff', fontSize: 12, lineHeight: 16, width: 48, textAlign: 'right', fontVariant: ['tabular-nums'] },
-  wMin: { color: C.muted, fontSize: 14, lineHeight: 20, width: 40, textAlign: 'right', fontVariant: ['tabular-nums'] },
-  wMax: { color: C.text, fontSize: 14, lineHeight: 20, width: 40, textAlign: 'right', fontVariant: ['tabular-nums'] },
-  cHead: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 8 },
-  avatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: C.raised, alignItems: 'center', justifyContent: 'center' },
-  avatarText: { color: C.text, fontSize: 14, fontWeight: '500' },
-  cName: { color: C.text, fontSize: 16, lineHeight: 24, fontWeight: '500', flexShrink: 1 },
-  cLine: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28 },
-  cText: { color: C.text, fontSize: 14, lineHeight: 20, flexShrink: 1 },
-  sendCard: { gap: 12 },
-  sendHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  sendApp: { color: C.ink, backgroundColor: C.acc, fontSize: 12, lineHeight: 16, fontWeight: '500', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, overflow: 'hidden' },
-  sendTo: { color: C.text, fontSize: 14, lineHeight: 20, flexShrink: 1 },
-  map: { width: '100%', aspectRatio: 2, borderRadius: 8, marginBottom: 8, backgroundColor: C.raised },
-  link: { color: C.acc, fontSize: 14, marginTop: 4 },
-  thumb: { width: 160, height: 160, borderRadius: 8, marginBottom: 8 },
-  thumbSmall: { width: 44, height: 44, borderRadius: 6 },
-  attached: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingTop: 8 },
-  photoBtn: { minWidth: 72, minHeight: 44, borderRadius: 8, borderWidth: 1, borderColor: C.line, alignItems: 'center', justifyContent: 'center' },
-  picture: { width: '100%', aspectRatio: 1, borderRadius: 12, backgroundColor: C.card },
-  bar: { flexDirection: 'row', gap: 8, padding: 12, borderTopColor: C.line, borderTopWidth: 1 },
-  input: { flex: 1, backgroundColor: '#101410', color: C.text, borderColor: C.line, borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, fontSize: 16, minHeight: 44 },
-  mic: { minWidth: 88, minHeight: 44, borderRadius: 8, borderWidth: 1, borderColor: C.acc, alignItems: 'center', justifyContent: 'center' },
-  micOn: { backgroundColor: C.acc },
-  micText: { color: C.acc, fontSize: 16, fontWeight: '600' },
-  btn: { backgroundColor: C.acc, borderRadius: 8, paddingVertical: 12, paddingHorizontal: 24, alignItems: 'center', minHeight: 44, justifyContent: 'center' },
-  btnText: { color: C.ink, fontSize: 16, fontWeight: '600' },
-  btnGhost: { borderColor: C.line, borderWidth: 1, borderRadius: 8, paddingVertical: 12, paddingHorizontal: 24, alignItems: 'center', minHeight: 44, justifyContent: 'center' },
-  btnGhostText: { color: C.text, fontSize: 16 },
-  sheet: { marginTop: 'auto', backgroundColor: C.card, borderTopLeftRadius: 16, borderTopRightRadius: 16, padding: 24, gap: 16, borderColor: C.line, borderWidth: 1 },
-  h3: { color: C.muted, fontSize: 13, marginTop: 8 },
-  seg: { flexDirection: 'row', backgroundColor: C.bg, borderRadius: 8, padding: 4, gap: 4, marginBottom: 16 },
-  segBtn: { flex: 1, minHeight: 36, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  segOn: { backgroundColor: C.raised },
-  segText: { color: C.muted, fontSize: 14 },
-  segTextOn: { color: C.text, fontWeight: '600' },
-  holdRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
-  holdBig: { color: C.acc, fontSize: 36, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  holdUnit: { color: C.text, fontSize: 20 },
-  btnSmall: { borderColor: C.acc, borderWidth: 1, borderRadius: 8, paddingHorizontal: 16, minHeight: 36, justifyContent: 'center' },
-  btnSmallText: { color: C.acc, fontSize: 14, fontWeight: '600' },
-  err: { color: C.bad, fontSize: 13 },
-  off: { opacity: 0.5 },
-  formInput: { backgroundColor: '#101410', color: C.text, borderColor: C.line, borderWidth: 1, borderRadius: 8, paddingHorizontal: 12, fontSize: 16, minHeight: 44 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 44 },
-  rowTitle: { color: C.text, fontSize: 16 }
-})
+function makeStyles (C) {
+  // Every value is a QVAC Library 2.0 token (src/theme.js): Surface/Text/Border colours, scale/ spacing,
+  // Border Radius, text styles. Cards follow the library's Permission Prompt (Surface/primary, md corners,
+  // 12 pt padding) and data rows its List Item; buttons follow Button (Primary = Surface/action).
+  const k = C.k
+  const btnBase = { borderRadius: radius.lg, paddingVertical: scale[300], paddingHorizontal: scale[400], gap: scale[200], flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minHeight: 44 }
+  const field = { backgroundColor: k.Surface['primary-elevated'], color: C.text, borderColor: C.line, borderWidth: 1, borderRadius: radius.md, paddingHorizontal: scale[300], minHeight: 44, ...type['M/Regular'] }
+  return StyleSheet.create({
+    page: { flex: 1, backgroundColor: C.bg },
+    top: { flexDirection: 'row', alignItems: 'center', paddingLeft: scale[400], paddingRight: scale[200], paddingVertical: scale[200] },
+    h1: { ...type.H6, color: k.Text.heading, flex: 1 },
+    h2: { ...type.H6, color: k.Text.heading, flex: 1 },
+    h3: { ...type['M/Medium'], color: C.muted, marginTop: scale[400] },
+    iconBtn: { width: 44, height: 44, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
+    iconBtnOn: { backgroundColor: k.Surface['primary-pressed'] },
+    iconText: { ...type.Button, color: C.text },
+    loadRow: { flexDirection: 'row', alignItems: 'center', gap: scale[200], paddingHorizontal: scale[400], paddingBottom: scale[200] },
+    loading: { ...type.Caption, color: C.muted, flexShrink: 1 },
+    track: { flex: 1, height: scale[100], borderRadius: radius.xsm, backgroundColor: C.raised, overflow: 'hidden' },
+    trackFill: { height: '100%', backgroundColor: k.Surface.highlighted },
+    loadPct: { ...type.Caption, color: C.muted, width: 40, textAlign: 'right', fontVariant: ['tabular-nums'] },
+    list: { padding: scale[400], gap: scale[400] },
+    listEmpty: { flexGrow: 1, justifyContent: 'center' },
+    emptyBox: { alignItems: 'center', gap: scale[200] },
+    emptyTitle: { ...type['L/Medium'], color: k.Text.heading, marginTop: scale[200] },
+    empty: { ...type['M/Regular'], color: C.muted, textAlign: 'center' },
+    thinking: { ...type['M/Regular'], color: C.muted },
+    user: { alignSelf: 'flex-end', backgroundColor: C.raised, borderRadius: radius.lg, borderBottomRightRadius: radius.xsm, padding: scale[300], maxWidth: 320, gap: scale[200] },
+    userText: { ...type['M/Regular'], color: C.text },
+    jarvis: { gap: scale[300] },
+    answer: { ...type['L/Regular'], lineHeight: 24, color: C.text },
+    meta: { ...type.Caption, color: C.muted },
+    muted: { ...type['M/Regular'], color: C.muted },
+    card: { backgroundColor: C.card, borderColor: C.line, borderWidth: 1, borderRadius: radius.lg, padding: scale[300], gap: scale[100] },
+    chat: { padding: 0, gap: 0, overflow: 'hidden' },
+    evTime: { ...type.Caption, color: C.acc, width: 48, fontVariant: ['tabular-nums'] },
+    was: { color: C.muted, textDecorationLine: 'line-through' },
+    change: { flexDirection: 'row', gap: scale[300], alignItems: 'flex-start' },
+    changeKey: { ...type['M/Regular'], color: C.muted, width: 72 },
+    eHead: { flexDirection: 'row', alignItems: 'flex-start', gap: scale[300] },
+    eFrom: { ...type['M/Medium'], color: C.text },
+    eAddr: { ...type.Caption, color: C.muted },
+    eTime: { ...type.Caption, color: C.muted },
+    eSubject: { ...type['L/Medium'], color: C.text, marginVertical: scale[200] },
+    eDot: { color: C.acc, fontSize: 12 },
+    eBodyBox: { maxHeight: 320 },
+    eBody: { ...type['M/Regular'], color: C.text },
+    eList: { paddingVertical: scale[100], paddingHorizontal: scale[400], gap: 0 },
+    eRow: { flexDirection: 'row', alignItems: 'center', gap: scale[300], paddingVertical: scale[200] },
+    eRowLine: { borderTopWidth: 1, borderColor: C.line },
+    eRowSubject: { ...type['M/Regular'], color: C.muted },
+    chatHead: { flexDirection: 'row', alignItems: 'center', gap: scale[200], paddingHorizontal: scale[400], paddingVertical: scale[200], borderBottomWidth: 1, borderColor: C.line },
+    chatApp: { ...type['M/Medium'], color: C.text },
+    chatAppWa: { color: k.Data.green },
+    chatTitle: { ...type['M/Regular'], color: C.muted, flexShrink: 1 },
+    bubbles: { maxHeight: 420, backgroundColor: C.bg },
+    bubblesIn: { padding: scale[300], gap: scale[200] },
+    bubble: { maxWidth: '80%', alignSelf: 'flex-start', backgroundColor: C.raised, borderRadius: radius.lg, borderBottomLeftRadius: radius.xsm, paddingHorizontal: scale[300], paddingVertical: scale[200] },
+    bubbleMine: { alignSelf: 'flex-end', backgroundColor: k.Surface.secondary, borderBottomLeftRadius: radius.lg, borderBottomRightRadius: radius.xsm },
+    bMeta: { ...type.Caption, color: C.muted, marginBottom: scale[100] },
+    bMetaMine: { color: C.text },
+    bText: { ...type['M/Regular'], color: C.text },
+    cardTitle: { ...type['M/Medium'], color: C.text },
+    big: { ...type.H4, color: k.Text.heading, fontVariant: ['tabular-nums'] },
+    confirm: { flexDirection: 'row', gap: scale[200] },
+    cYes: { flex: 1, borderRadius: radius.md, paddingVertical: scale[200], paddingHorizontal: scale[300], minHeight: 36, alignItems: 'center', justifyContent: 'center', backgroundColor: k.Surface.action },
+    cNo: { flex: 1, borderRadius: radius.md, paddingVertical: scale[200], paddingHorizontal: scale[300], minHeight: 36, alignItems: 'center', justifyContent: 'center', backgroundColor: k.Surface['primary-elevated'] },
+    wHead: { flexDirection: 'row', alignItems: 'center', gap: scale[400], paddingBottom: scale[200], borderBottomWidth: 1, borderColor: C.line, marginBottom: scale[100] },
+    wPlace: { ...type['L/Medium'], color: C.text },
+    wDesc: { ...type['M/Regular'], color: C.muted },
+    wNow: { flexDirection: 'row', alignItems: 'center', gap: scale[200] },
+    wTemp: { ...type.H4, fontSize: 32, lineHeight: 40, color: k.Text.heading, fontVariant: ['tabular-nums'] },
+    wDay: { flexDirection: 'row', alignItems: 'center', gap: scale[200], minHeight: 40 },
+    wLabel: { ...type['M/Regular'], color: C.text, flex: 1 },
+    wRain: { ...type.Caption, color: k.Data.blue, width: 48, textAlign: 'right', fontVariant: ['tabular-nums'] },
+    wMin: { ...type['M/Regular'], color: C.muted, width: 40, textAlign: 'right', fontVariant: ['tabular-nums'] },
+    wMax: { ...type['M/Regular'], color: C.text, width: 40, textAlign: 'right', fontVariant: ['tabular-nums'] },
+    cHead: { flexDirection: 'row', alignItems: 'center', gap: scale[300], marginBottom: scale[200] },
+    avatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: k.Surface.secondary, alignItems: 'center', justifyContent: 'center' },
+    avatarText: { ...type['M/Medium'], color: C.text },
+    cName: { ...type['L/Medium'], color: C.text, flexShrink: 1 },
+    cLine: { flexDirection: 'row', alignItems: 'center', gap: scale[200], minHeight: 28 },
+    cText: { ...type['M/Regular'], color: C.text, flexShrink: 1 },
+    sendCard: { backgroundColor: C.raised, borderColor: C.raised, borderRadius: radius.md, gap: scale[400] },
+    sendHead: { flexDirection: 'row', alignItems: 'center', gap: scale[200] },
+    sendApp: { ...type.Caption, color: C.text, backgroundColor: k.Surface.secondary, paddingHorizontal: scale[200], paddingVertical: scale[100], borderRadius: radius.sm, overflow: 'hidden' },
+    sendTo: { ...type['M/Regular'], color: C.text, flexShrink: 1 },
+    map: { width: '100%', aspectRatio: 2, borderRadius: radius.md, marginBottom: scale[200], backgroundColor: C.raised },
+    link: { ...type['M/Medium'], color: C.acc, marginTop: scale[100] },
+    thumb: { width: 160, height: 160, borderRadius: radius.md },
+    thumbSmall: { width: 40, height: 40, borderRadius: radius.sm },
+    attached: { flexDirection: 'row', alignItems: 'center', gap: scale[300], paddingLeft: scale[200] },
+    photoBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+    picture: { width: '100%', aspectRatio: 1, borderRadius: radius.lg, backgroundColor: C.card },
+    composer: { paddingHorizontal: scale[400], paddingTop: scale[200], paddingBottom: scale[300], gap: scale[200] },
+    bar: { flexDirection: 'row', alignItems: 'center', gap: scale[100], backgroundColor: k.Surface['primary-elevated'], borderColor: C.line, borderWidth: 1, borderRadius: radius.lg, paddingLeft: scale[100], paddingRight: scale[100], minHeight: 52 },
+    input: { flex: 1, color: C.text, paddingHorizontal: scale[200], minHeight: 44, ...type['M/Regular'] },
+    sendBtn: { width: 40, height: 40, borderRadius: radius.md, backgroundColor: k.Surface.action, alignItems: 'center', justifyContent: 'center' },
+    sendBtnOn: { backgroundColor: k.Surface['action-pressed'] },
+    mic: { ...btnBase, backgroundColor: k.Surface.action, minHeight: 52 },
+    micOn: { backgroundColor: k.Surface.highlighted },
+    micOff: { backgroundColor: k.Surface.disabled },
+    micText: { ...type.Button, color: C.ink },
+    btn: { ...btnBase, backgroundColor: k.Surface.action },
+    btnOn: { backgroundColor: k.Surface['action-pressed'] },
+    btnText: { ...type.Button, color: C.ink },
+    btnGhost: { ...btnBase, backgroundColor: k.Surface['primary-elevated'] },
+    btnGhostText: { ...type.Button, color: C.text },
+    sheet: { marginTop: 'auto', backgroundColor: C.bg, borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl, paddingHorizontal: scale[400], paddingTop: scale[200], paddingBottom: scale[800], gap: scale[300], borderColor: C.line, borderWidth: 1 },
+    sheetHead: { flexDirection: 'row', alignItems: 'center', marginRight: -scale[200] },
+    seg: { flexDirection: 'row', backgroundColor: k.Surface['primary-elevated'], borderRadius: radius.md, padding: scale[100], gap: scale[100] },
+    segBtn: { flex: 1, minHeight: 36, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center' },
+    segOn: { backgroundColor: C.raised },
+    segText: { ...type['M/Medium'], color: C.muted },
+    segTextOn: { color: C.text },
+    tabs: { flexDirection: 'row', borderBottomWidth: 1, borderColor: C.line },
+    tab: { flex: 1, alignItems: 'center', paddingVertical: scale[300], borderBottomWidth: 1, borderColor: 'transparent', marginBottom: -1 },
+    tabOn: { borderColor: k.Border['action-strong'] },
+    tabText: { ...type['L/Medium'], color: C.muted },
+    tabTextOn: { color: C.text },
+    holdRow: { flexDirection: 'row', alignItems: 'baseline', gap: scale[200] },
+    holdBig: { ...type.H4, fontSize: 32, lineHeight: 40, color: k.Text.heading, fontVariant: ['tabular-nums'] },
+    holdUnit: { ...type.H6, color: C.muted },
+    btnSmall: { borderRadius: radius.md, paddingHorizontal: scale[300], paddingVertical: scale[200], minHeight: 36, justifyContent: 'center', alignItems: 'center', backgroundColor: k.Surface['primary-elevated'] },
+    btnSmallOn: { backgroundColor: k.Surface['primary-pressed'] },
+    btnSmallText: { ...type.Button, color: C.text },
+    err: { ...type['M/Regular'], color: C.bad },
+    off: { opacity: 0.4 },
+    formInput: field,
+    row: { flexDirection: 'row', alignItems: 'center', gap: scale[300], minHeight: 48, paddingVertical: scale[100] },
+    rowTitle: { ...type['L/Regular'], color: C.text }
+  })
+}
