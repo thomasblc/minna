@@ -72,7 +72,9 @@ function compactPrompt ({ now, place, tools, lang, me, friends }) {
     '- there, him, her, it, that: what was just said ("take me there" after a city).',
     has(tools, 'find_contact') && '- People in the user\'s life (names, mom, dad) are in the contacts: find_contact, never web_search. For a person\'s home, find_contact first, then use the address.',
     has(tools, 'ask_friend_availability') && `- Friends with their own Jarvis${names ? `: ${names}` : ''}. "Is <friend> free/busy/available ..." means ask_friend_availability, not find_contact or read_calendar.`,
-    has(tools, 'send_crypto') && '- "Send <amount> USD₮/USDT/dollars to 0x... or name@tether.me" means send_crypto with that address and amount. If they name a person, ask for that person\'s address.',
+    // "right away" and "never ask for a fingerprint" are needed: without them the model asked for the
+    // fingerprint in words and called no tool (2026-11-25).
+    has(tools, 'send_crypto') && '- "Send <amount> USD₮/USDT/dollars to 0x... or name@tether.me" means send_crypto right away with that address and amount: the app asks for the fingerprint itself. Never ask for a fingerprint or a confirmation yourself. If they name a person, ask for that person\'s address.',
     has(tools, 'wallet_balance') && '- "My wallet", "my balance" means wallet_balance.',
     has(tools, 'get_directions') && '- Directions: get_directions with the place as said, no web search first.',
     has(tools, 'read_calendar', 'create_event', 'change_event') && '- Calendar: days and times exactly as said ("Thursday at 3", "demain 15h"), never a day the user did not say ("move my 3 pm to 4": new_when "4"). People go in create_event people. No time for a new event: ask.',

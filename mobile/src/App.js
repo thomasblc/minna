@@ -1282,6 +1282,7 @@ function SendCard ({ a, done, onConfirm }) {
         </View>
         <Text style={s.eSubject}>{a.amount} {a.asset}</Text>
         <Text style={s.eBody} selectable>To {a.to}</Text>
+        {a.warn ? <Text style={[s.muted, { color: C.bad }]}>{a.warn}</Text> : null}
         <Text style={s.muted}>Network fee at most {a.fee} ETH. Your fingerprint, face or screen lock confirms.</Text>
         {done
           ? <Text style={[s.muted, done === 'sent' && { color: C.acc }, done === 'failed' && { color: C.bad }]}>{{ sending: 'Waiting for your fingerprint', sent: 'Sent', failed: 'Not sent', cancelled: 'Cancelled', unknown: 'No answer yet: check before sending again' }[done] || done}</Text>

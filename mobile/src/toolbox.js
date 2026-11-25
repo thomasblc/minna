@@ -606,15 +606,16 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
         gasLimit = (BigInt(await sepoliaRpc('eth_estimateGas', [{ from, to: USDT.address, data }])) * 12n) / 10n
         maxFee = await sepoliaMaxFee(gasLimit)
       } catch { return no('The test network did not answer, or would refuse this transfer. Try again in a moment.', { error: true }) }
-      if (gasLimit > 300000n) return no('This transfer would need unusually much network gas. Not sent.')
-      if (maxFee > 10n ** 15n) return no('The test network fee is unusually high right now. Try again later.')
       if (have < units) return no(`Not enough USD₮ in the wallet: it holds ${unitText(have, USDT.decimals)} test USD₮.`)
       if (gas < maxFee) return no(`Not enough test ETH to pay the network fee: it needs up to ${ethShort(maxFee)} ETH.`)
       const amountText = unitText(units, USDT.decimals)
-      const summary = `Send ${amountText} test USD₮ to ${addr.slice(0, 10)}…${addr.slice(-8)}? Network fee at most ${ethShort(maxFee)} ETH. You confirm with your fingerprint.`
+      // Network fees change by the minute: never a cap that blocks, a warning on the card when they are high,
+      // and the user decides (Thomas, 2026-11-25). What is signed is still at most the fee shown.
+      const warn = maxFee > 10n ** 15n ? `The network fee is high right now: up to ${ethShort(maxFee)} ETH.` : null
+      const summary = `Send ${amountText} test USD₮ to ${addr.slice(0, 10)}…${addr.slice(-8)}? Network fee at most ${ethShort(maxFee)} ETH.${warn ? ' High right now.' : ''} You confirm with your fingerprint.`
       return {
         text: `Waiting for the user to confirm: ${amountText} test USD₮.`,
-        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', token: 'usdt', asset: 'USD₮', to: addr, handle: addr, units: String(units), amount: amountText, gasLimit: String(gasLimit), maxFee: String(maxFee), fee: ethShort(maxFee), net: 'Sepolia test network', summary }
+        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', token: 'usdt', asset: 'USD₮', to: addr, handle: addr, units: String(units), amount: amountText, gasLimit: String(gasLimit), maxFee: String(maxFee), fee: ethShort(maxFee), warn, net: 'Sepolia test network', summary }
       }
     },
 

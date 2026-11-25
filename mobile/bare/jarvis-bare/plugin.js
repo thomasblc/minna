@@ -33,9 +33,8 @@ const ADDRESS = /^0x[0-9a-fA-F]{40}$/
 // The most a single send may move and cost, checked here too (the app checks first).
 // Tether Wallet tokens only (USD₮, USA₮, XAU₮, Bitcoin). On the test network: USD₮ test token only.
 const TOKENS = { sepolia: { usdt: { address: '0xd077a400968890eacc75cdc901f0356c943e4fdb', decimals: 6, label: 'USD₮', max: 1000n * 10n ** 6n } } }
-const MAX_FEE = 10n ** 15n // 0.001 test ETH
 let Wallet = null
-async function withAccount (seed, net, fn, maxFee = MAX_FEE) {
+async function withAccount (seed, net, fn, maxFee = 10n ** 18n) {
   const n = NETS[net]
   if (!n) throw new Error(`Only the test network is allowed (${Object.keys(NETS).join(', ')}).`)
   Wallet ||= (await import('@tetherto/wdk-wallet-evm')).default
@@ -67,14 +66,15 @@ const walletHandlers = {
     if (!t) throw new Error('Only USD₮ can be sent on the test network.')
     if (!ADDRESS.test(String(req.to))) throw new Error('Not an Ethereum address.')
     const amount = BigInt(String(req.amount))
-    const maxFee = BigInt(String(req.maxFee || MAX_FEE))
+    const maxFee = BigInt(String(req.maxFee || 0))
     if (amount <= 0n) throw new Error('Nothing to send.')
     if (amount > t.max) throw new Error(`Test sends are capped at ${t.max / 10n ** BigInt(t.decimals)} ${t.label}.`)
-    if (maxFee > MAX_FEE) throw new Error('The network fee is above the 0.001 ETH cap.')
-    // The gas limit the app measured for this exact transfer (+20%), at most 300,000: the most it can
-    // cost is the approved maximum. A fee rise only makes it slower, never dearer.
+    if (maxFee <= 0n) throw new Error('No network fee was approved.')
+    // The gas limit the app measured for this exact transfer (+20%), and the highest fee the user saw on
+    // the card: what is signed never costs more. No fixed cap on either (fees change by the minute: the
+    // card warns when they are high, the user decides).
     const gasLimit = BigInt(String(req.gasLimit || 0))
-    if (gasLimit < 21000n || gasLimit > 300000n) throw new Error('Unusual network gas for a transfer. Not sent.')
+    if (gasLimit < 21000n) throw new Error('Unusual network gas for a transfer. Not sent.')
     const maxFeePerGas = maxFee / gasLimit
     const tip = 1500000000n < maxFeePerGas ? 1500000000n : maxFeePerGas
     return json(await withAccount(req.seed, net, async (a) => {
