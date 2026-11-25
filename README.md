@@ -21,8 +21,9 @@ npm install          # once
 npm run app     # builds dist/Jarvis.app (278 MB, Electron) and opens it
 ```
 
-Or without the app: `node server.js` from the repo root, then open
-http://127.0.0.1:3112. Press **Start**, say "Jarvis, ...". The keyboard icon switches to typing.
+Or without the app: `node server.js` from the repo root, then open the
+`open http://127.0.0.1:3112/?t=...` URL it prints (a new token at each launch; the API refuses
+requests without it). Press **Start**, say "Jarvis, ...". The keyboard icon switches to typing.
 Settings (top right): Test data, Really send, Home city, Phone access, Clear chat.
 
 `Jarvis.app` runs this folder in place (its path is baked in), so code changes need no rebuild.
@@ -125,7 +126,7 @@ Two Jarvis on one Mac, for a demo:
 node server.js                                    # Thomas, port 3112
 JARVIS_NAME=Sarah JARVIS_OUT=out-sarah PORT=3114 JARVIS_NO_WARM=1 \
   "JARVIS_BUSY=Saturday 18:00 to 19:00" node server.js
-node scripts/pair-local.mjs                       # invite on one, accept on the other
+node scripts/pair-local.mjs '<open URL A>' '<open URL B>'   # the URLs each server printed
 ```
 
 Then "Jarvis, is Sarah free on Saturday evening?" answers in about 1 s. Pairing has no screen yet

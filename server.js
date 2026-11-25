@@ -356,11 +356,21 @@ async function readBody (req) {
   if (!b || typeof b !== 'object' || Array.isArray(b)) throw new UserError('Bad request')
   return b
 }
+// A POST must come from our own page: a browser always sends Origin on a POST, so a request without
+// one is a program on this Mac, not the window, and is refused.
 function sameOrigin (req) {
   const o = req.headers.origin
-  if (!o) return true
+  if (!o) return false
   try { return (req.phone ? PHONE_HOSTS : HOSTS).has(new URL(o).host) } catch { return false }
 }
+// Each launch makes a new token. Only the window Jarvis.app opens holds it (the URL in `ready`, then
+// an HttpOnly cookie), so another program on this Mac cannot drive Jarvis or read its state through
+// port 3112. Run headless, the server prints the URL with the token in the terminal. The cookie name
+// carries the port: cookies are not separated by port, and two servers can run side by side.
+const TOKEN = crypto.randomBytes(32).toString('base64url')
+const TOKEN_COOKIE = `t${PORT}`
+const sameToken = (a) => typeof a === 'string' && a.length === TOKEN.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(TOKEN))
+const cookieOf = (req, name) => new RegExp(`(?:^|;\\s*)${name}=([\\w-]+)`).exec(req.headers.cookie || '')?.[1]
 
 async function handle (req, res) {
   res.setHeader('X-Frame-Options', 'DENY')
@@ -370,6 +380,17 @@ async function handle (req, res) {
   const hosts = req.phone ? PHONE_HOSTS : HOSTS
   if (!hosts.has(String(req.headers.host || '').toLowerCase())) return send(res, 403, { error: 'host' })
   const url = new URL(req.url, `http://${req.headers.host}`)
+  if (!req.phone) {
+    // The phone has its own key at its own door (setPhone); this is the Mac window's.
+    const t = url.searchParams.get('t')
+    if (req.method === 'GET' && url.pathname === '/' && t !== null) {
+      if (!sameToken(t)) return send(res, 403, { error: 'token' })
+      res.writeHead(303, { 'set-cookie': `${TOKEN_COOKIE}=${TOKEN}; Path=/; HttpOnly; SameSite=Strict`, location: '/', 'cache-control': 'no-store' })
+      return res.end()
+    }
+    const guarded = req.method !== 'GET' || url.pathname.startsWith('/api/') || url.pathname.startsWith('/maps/')
+    if (guarded && !sameToken(cookieOf(req, TOKEN_COOKIE))) return send(res, 403, { error: 'token' })
+  }
   try {
     if (req.method === 'POST') {
       if (!sameOrigin(req)) return send(res, 403, { error: 'origin' })
@@ -521,7 +542,10 @@ export const ready = new Promise((resolve, reject) => {
     pipeline.useWriter(settings.writer, { load: false }) // the chosen writer; warm() loads it
     if (!process.env.JARVIS_NO_WARM) pipeline.warm().then(() => console.log('  models ready')).catch((e) => console.error('  model load failed:', e.message))
     if (settings.phone) setPhone(true).catch(() => {})
-    resolve(`http://${HOST}:${PORT}`)
+    const open = `http://${HOST}:${PORT}/?t=${TOKEN}`
+    // Never into the app's log file: only a terminal run prints it.
+    if (!globalThis.__jarvisApp) console.log(`  open ${open}`)
+    resolve(open)
   })
 })
 export async function shutdown () { server.close(); phoneServer?.close(); await friends.destroy().catch(() => {}); await pipeline.unloadAll().catch(() => {}) }
