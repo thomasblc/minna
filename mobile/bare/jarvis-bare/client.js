@@ -22,4 +22,4 @@ export const friendsAsk = (friend, intent, payload, ms) => call('friendsAsk', { 
 // The wallet (test network): the recovery phrase comes from the vault for this one call only.
 export const walletCreate = (net = 'sepolia') => call('walletCreate', { net })
 export const walletAddress = (seed, net = 'sepolia') => call('walletAddress', { seed, net })
-export const walletSend = (seed, to, wei, maxFee, net = 'sepolia') => call('walletSend', { seed, to, wei: String(wei), maxFee: String(maxFee), net })
+export const walletSendToken = (seed, token, to, amount, maxFee, net = 'sepolia') => call('walletSendToken', { seed, token, to, amount: String(amount), maxFee: String(maxFee), net })

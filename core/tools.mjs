@@ -132,14 +132,15 @@ export const TOOLS = {
   wallet_balance: {
     tier: 'read',
     device: 'phone',
-    def: fn('wallet_balance', "What is in the user's own wallet on this phone (test network): balance and address", {})
+    def: fn('wallet_balance', "What is in the user's own wallet on this phone (test network): USD₮ balance and address", {})
   },
   send_crypto: {
     tier: 'act',
     device: 'phone',
-    def: fn('send_crypto', "Send test ETH from the user's own wallet on this phone to an Ethereum address (0x...). The user confirms with their fingerprint before anything is sent", {
-      to: { type: 'string', description: 'The 0x address, exactly as the user gave it' },
-      amount: { type: 'string', description: 'How much ETH, exactly as the user said it' }
+    def: fn('send_crypto', "Send USD₮ (Tether Wallet tokens only) from the user's own wallet on this phone to a 0x address or a name@tether.me address. The user confirms with their fingerprint before anything is sent", {
+      to: { type: 'string', description: 'The 0x address or name@tether.me address, exactly as the user gave it' },
+      amount: { type: 'string', description: 'How much, exactly as the user said it' },
+      asset: { type: 'string', description: 'USD₮ unless the user names another Tether token (USA₮, XAU₮, Bitcoin)' }
     }, ['to', 'amount'])
   },
   save_contact: {
@@ -184,7 +185,7 @@ const HINTS = [
   [/\b(calendar|agenda|schedule|scheduled|meeting|meetings|appointment|event|events|dentist|doctor|what'?s on|what is on|what do i have|do i have (?:anything|something)|anything (?:on|planned)|am i free|my next|book|plan|reschedule|move my|cancel my|cancel the)\b|calendrier|rendez-vous|r[ée]union|qu.?est-ce que j.?ai|j.?ai quoi|ai-je|qu.?est-ce qui est pr[ée]vu|suis-je libre|annule|d[ée]place|planifie/i, ['read_calendar', 'create_event', 'change_event', 'find_contact']],
   [/\b(save|add|new number|new email|new address|update|changed? (?:his|her|their)|contact card|from now on)\b|enregistre|ajoute|nouveau num[ée]ro|nouvelle adresse/i, ['save_contact', 'find_contact']],
   [/\b(free|available|availability|busy)\b|dispo|libre/i, ['ask_friend_availability', 'read_calendar']],
-  [/\b(wallet|crypto|ethereum|eth|ether|testnet|sepolia|0x[0-9a-f]{6,})\b|portefeuille|send \S+ eth/i, ['wallet_balance', 'send_crypto']],
+  [/\b(wallet|crypto|usdt|usd₮|tether|stablecoins?|testnet|sepolia|0x[0-9a-f]{6,})\b|@tether\.me|portefeuille|send \S+ (usdt|dollars?)/i, ['wallet_balance', 'send_crypto']],
   [/\b(who|what|when|search|look up|google|news|latest|score|won|price|open|close|closes|hours|how much|how many|is it true|president)\b|qui a|cherche|combien|prix/i, ['web_search']]
 ]
 const EVERYDAY = ['web_search', 'get_weather', 'read_messages', 'send_message', 'find_contact', 'get_location']

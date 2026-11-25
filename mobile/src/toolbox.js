@@ -91,11 +91,11 @@ async function sepoliaRpc (method, params) {
 }
 const sepoliaBalance = async (address) => BigInt(await sepoliaRpc('eth_getBalance', [address, 'latest']))
 /** The most a plain send can cost now: 21,000 gas at (2 x base fee + tip), the price ethers signs with. */
-async function sepoliaMaxFee () {
+async function sepoliaMaxFee (gas = 21000n) {
   const [block, tip] = await Promise.all([sepoliaRpc('eth_getBlockByNumber', ['latest', false]), sepoliaRpc('eth_maxPriorityFeePerGas', []).catch(() => '0x3b9aca00')])
   // 50% headroom on top of what ethers would sign now: the base fee can rise for a few blocks between
   // the card and the fingerprint. The network still takes only what it needs.
-  return ((2n * BigInt(block.baseFeePerGas || '0x0') + BigInt(tip)) * 21000n * 3n) / 2n
+  return ((2n * BigInt(block.baseFeePerGas || '0x0') + BigInt(tip)) * gas * 3n) / 2n
 }
 /** 1234500000000000n -> "0.0012345": every digit, no float rounding. */
 function ethText (wei) {
@@ -110,16 +110,55 @@ function ethShort (wei) {
   const keep = 10n ** BigInt(Math.max(0, digits - 3))
   return ethText(((wei + keep - 1n) / keep) * keep)
 }
-/** "0.03", 0.03, 1e-7 -> wei, exactly (a number goes through its shortest decimal form); null otherwise. */
-function toWei (amount) {
-  let t = typeof amount === 'number' ? (Number.isFinite(amount) ? amount.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 18 }) : '') : String(amount ?? '').trim()
-  // "0.01 ETH", "0,01 eth", ".5": the unit and a missing leading 0 are fine.
-  t = t.replace(/\s*(test\s*)?(eth|ether|ethers)\.?$/i, '').replace(',', '.').replace(/^\./, '0.')
-  const m = /^(\d+)(?:\.(\d{1,18}))?$/.exec(t)
-  return m ? BigInt(m[1]) * 10n ** 18n + BigInt((m[2] || '').padEnd(18, '0') || '0') : null
+/** Base units of a token with `decimals` ("12.5" USD₮ -> 12500000), exactly; null otherwise. */
+function toUnits (amount, decimals) {
+  let t = typeof amount === 'number' ? (Number.isFinite(amount) ? amount.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: decimals }) : '') : String(amount ?? '').trim()
+  t = t.replace(/\s*(test\s*)?(usd[t₮]?|tether|dollars?|eth|ether)\.?$/i, '').replace(/^\$/, '').replace(',', '.').replace(/^\./, '0.')
+  const m = new RegExp(`^(\\d+)(?:\\.(\\d{1,${decimals}}))?$`).exec(t)
+  return m ? BigInt(m[1]) * 10n ** BigInt(decimals) + BigInt((m[2] || '').padEnd(decimals, '0') || '0') : null
 }
-/** The amounts the user said, in wei ("0.01", "0,01"). */
-const saidAmounts = (text) => (String(text || '').match(/\d+(?:[.,]\d+)?/g) || []).map(toWei).filter((w) => w != null)
+/** 12500000n with 6 decimals -> "12.5". */
+function unitText (units, decimals) {
+  const s = units.toString().padStart(decimals + 1, '0')
+  const whole = s.slice(0, -decimals).replace(/^0+(?=\d)/, ''); const frac = s.slice(-decimals).replace(/0+$/, '')
+  return frac ? `${whole}.${frac}` : whole
+}
+/** The amounts the user said, in base units ("10", "10.5", "0,5"). */
+const saidAmounts = (text, decimals = 18) => (String(text || '').match(/\d+(?:[.,]\d+)?/g) || []).map((x) => toUnits(x, decimals)).filter((w) => w != null)
+// The test USD₮ (ERC-20 on Sepolia) and what the model may call it. Tether Wallet's tokens only.
+// Sepolia USD₮ test token "Tether USD" (6 decimals), the one WDK's Sepolia configs use.
+const USDT = { address: '0xd077a400968890eacc75cdc901f0356c943e4fdb', decimals: 6, max: 1000n * 10n ** 6n }
+function tokenOf (asset) {
+  const a = String(asset || 'usdt').toLowerCase().replace(/[^a-z₮]/g, '')
+  if (/^(usdt|usd₮|usd|tether|dollars?|usdollars?|)$/.test(a)) return 'usdt'
+  if (/^(usat|usa₮)$/.test(a)) return 'USA₮'
+  if (/^(xaut|xau₮|gold)$/.test(a)) return 'XAU₮'
+  if (/^(btc|bitcoin|sats?)$/.test(a)) return 'Bitcoin'
+  return 'other'
+}
+/** The wallet screen: what the wallet holds, as text. { usdt: '12.5', eth: '0.049', at } or throws. */
+export async function walletBalances (address) {
+  const [u, e] = await Promise.all([tokenBalance(USDT.address, address), sepoliaBalance(address)])
+  return { usdt: unitText(u, USDT.decimals), eth: ethShort(e), at: Date.now() }
+}
+async function tokenBalance (token, address) {
+  const data = '0x70a08231' + address.slice(2).toLowerCase().padStart(64, '0') // balanceOf(address)
+  return BigInt(await sepoliaRpc('eth_call', [{ to: token, data }, 'latest']))
+}
+// A name@tether.me address is a Tether Wallet user, reached through UMA (Lightspark's Universal Money
+// Address, over Lightning): it is looked up, never guessed. Paying it moves real money, so this test
+// build only says whether it exists.
+async function tetherMe (handle) {
+  const [user] = handle.split('@')
+  try {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000)
+    const r = await fetch(`https://tether.me/.well-known/lnurlp/${encodeURIComponent(user)}`, { signal: ctl.signal }).finally(() => clearTimeout(t))
+    if (r.status === 404) return `There is no Tether Wallet user called ${handle}.`
+    const j = await r.json().catch(() => null)
+    if (j?.callback) return `${handle} is a Tether Wallet address. Paying it goes over Lightning with real money, which this test wallet does not do yet.`
+    return `${handle} did not answer as a Tether Wallet address.`
+  } catch { return 'tether.me did not answer. Try again in a moment.' }
+}
 
 async function here (ctx) {
   // A fix younger than 10 minutes is reused (a session can last while the user moves).
@@ -505,37 +544,49 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
     async wallet_balance () {
       const address = getState('wallet.address')
       if (!address) return { text: 'There is no wallet on this phone yet: the user can create one in Settings, Wallet.' }
-      const wei = await sepoliaBalance(address).catch(() => null)
-      if (wei == null) return { text: 'The test network did not answer. Try again in a moment.', error: true }
-      const eth = ethText(wei)
-      return { text: `The wallet holds ${eth} test ETH on the Sepolia test network.`, cards: [{ type: 'wallet', address, eth, net: 'Sepolia test network' }], ...quick(`Your wallet holds ${ethShort(wei)} test ETH, on the Sepolia test network.`) }
+      let usdt, gas
+      try { [usdt, gas] = await Promise.all([tokenBalance(USDT.address, address), sepoliaBalance(address)]) } catch { return { text: 'The test network did not answer. Try again in a moment.', error: true } }
+      const u = unitText(usdt, USDT.decimals)
+      return {
+        text: `The wallet holds ${u} test USD₮ on the Sepolia test network, and ${ethShort(gas)} test ETH for network fees.`,
+        cards: [{ type: 'wallet', address, eth: `${u} USD₮`, fee: `${ethShort(gas)} ETH for fees`, net: 'Sepolia test network' }],
+        ...quick(`Your wallet holds ${u} test USD₮, on the Sepolia test network.`)
+      }
     },
 
-    async send_crypto ({ to, amount }, ctx) {
+    // Tether Wallet tokens only: USD₮ (USA₮, XAU₮ and Bitcoin exist in Tether Wallet but have no test
+    // token here). Recipients: a 0x address, or a name@tether.me Tether Wallet address (looked up, see below).
+    async send_crypto ({ to, amount, asset = 'USD₮' }, ctx) {
       // A refusal is said as written (core/agent.mjs r.refuse).
       const no = (en, extra = {}) => ({ text: en, refuse: { en }, ...extra })
       const from = getState('wallet.address')
       if (!from) return no('There is no wallet on this phone yet. Create one in Settings, Wallet.')
-      // The address and the amount must be the user's own, from this request: a model can change one
-      // character, and a message or a page read earlier must never choose where money goes.
-      // This request, or the one just before it (an address pasted after "send 0.01 ETH to Bob").
+      const kind = tokenOf(asset)
+      if (kind === 'other') return no('Only Tether Wallet tokens can be sent: USD₮, USA₮, XAU₮ and Bitcoin.')
+      if (kind !== 'usdt') return no(`${kind} has no test token here: on the test network, only USD₮ can be sent.`)
+      // The address and the amount must be the user's own, from this request or the one just before:
+      // a model can change one character, and a message or a page read earlier must never choose where money goes.
       const words = `${ctx?.heardRaw || ctx?.heard || ''} ${ctx?.said || ''}`
+      const tm = [...new Set((words.match(/(?<![\w.@-])[a-z0-9][a-z0-9._-]{0,63}@tether\.me\b/gi) || []).map((x) => x.toLowerCase()))]
+      if (tm.length) return no(await tetherMe(tm[0]))
       const said = [...new Set(words.match(/(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g) || [])]
         .filter((a, i, all) => all.findIndex((b) => b.toLowerCase() === a.toLowerCase()) === i)
       const addr = said.find((a) => a.toLowerCase() === String(to || '').trim().toLowerCase()) || (said.length === 1 ? said[0] : null)
-      if (!addr) return no(said.length > 1 ? 'Which address? You gave more than one.' : 'Paste the full address, 0x followed by 40 characters, and say the amount again.')
-      const wei = toWei(amount)
-      if (wei == null || wei <= 0n) return no('How much ETH?')
-      if (!saidAmounts(words.split(addr).join(' ').replace(/0x[0-9a-fA-F]+/g, ' ')).some((w) => w === wei)) return no('How much ETH should I send? Say the amount.')
-      if (wei > 5n * 10n ** 16n) return no('Test sends are capped at 0.05 ETH.')
-      let have, maxFee
-      try { [have, maxFee] = await Promise.all([sepoliaBalance(from), sepoliaMaxFee()]) } catch (e) { return no('The test network did not answer. Try again in a moment.', { error: true }) }
+      if (!addr) return no(said.length > 1 ? 'Which address? You gave more than one.' : 'Paste the full address, 0x followed by 40 characters, or a name@tether.me address, and say the amount again.')
+      const units = toUnits(amount, USDT.decimals)
+      if (units == null || units <= 0n) return no('How many USD₮?')
+      if (!saidAmounts(words.split(addr).join(' ').replace(/0x[0-9a-fA-F]+/g, ' '), USDT.decimals).some((w) => w === units)) return no('How many USD₮ should I send? Say the amount.')
+      if (units > USDT.max) return no('Test sends are capped at 1,000 USD₮.')
+      let have, gas, maxFee
+      try { [have, gas, maxFee] = await Promise.all([tokenBalance(USDT.address, from), sepoliaBalance(from), sepoliaMaxFee(70000n)]) } catch { return no('The test network did not answer. Try again in a moment.', { error: true }) }
       if (maxFee > 10n ** 15n) return no('The test network fee is unusually high right now. Try again later.')
-      if (have < wei + maxFee) return no(`Not enough in the wallet: it holds ${ethShort(have)} test ETH, and this needs up to ${ethShort(wei + maxFee)} with the network fee.`)
-      const summary = `Send ${ethText(wei)} test ETH to ${addr.slice(0, 10)}…${addr.slice(-8)}? Network fee at most ${ethShort(maxFee)} ETH. You confirm with your fingerprint.`
+      if (have < units) return no(`Not enough USD₮ in the wallet: it holds ${unitText(have, USDT.decimals)} test USD₮.`)
+      if (gas < maxFee) return no(`Not enough test ETH to pay the network fee: it needs up to ${ethShort(maxFee)} ETH.`)
+      const amountText = unitText(units, USDT.decimals)
+      const summary = `Send ${amountText} test USD₮ to ${addr.slice(0, 10)}…${addr.slice(-8)}? Network fee at most ${ethShort(maxFee)} ETH. You confirm with your fingerprint.`
       return {
-        text: `Waiting for the user to confirm: ${ethText(wei)} test ETH.`,
-        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', to: addr, handle: addr, wei: String(wei), amount: ethText(wei), maxFee: String(maxFee), fee: ethShort(maxFee), net: 'Sepolia test network', summary }
+        text: `Waiting for the user to confirm: ${amountText} test USD₮.`,
+        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', token: 'usdt', asset: 'USD₮', to: addr, handle: addr, units: String(units), amount: amountText, maxFee: String(maxFee), fee: ethShort(maxFee), net: 'Sepolia test network', summary }
       }
     },
 

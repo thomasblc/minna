@@ -21,7 +21,7 @@ import { lookup as mailLookup } from '../../core/mail/account.mjs' // pure JS: p
 import { secureScreen, vaultStatus, vaultStore, vaultOpen, vaultDrop, memory, launchArgs, log, getState, setState, sendSms, takeAssist, onAssist, insets, externalDir, sendWhatsApp, senderReady, openSenderSettings, notificationAccess, openNotificationAccess, testCalendar, calendars, calCreate, calEvent, calUpdate, calCancel, calEvents, contactSave, contactRead, contactDelete, calAccess } from 'jarvis-native'
 import { Directory, Paths } from 'expo-file-system'
 import { FEATURES, PROFILE, load, unload, use, prepare, setStandby, onDemand, onChange, getStatus, modelId, setEnabled, enabled, recoverFromCrash } from './features'
-import { createPhoneToolbox, locateQuietly, forgetContacts } from './toolbox'
+import { walletBalances, createPhoneToolbox, locateQuietly, forgetContacts } from './toolbox'
 import * as bare from 'jarvis-bare'
 import * as SecureStore from 'expo-secure-store'
 import { File } from 'expo-file-system'
@@ -254,6 +254,15 @@ export default function App () {
   useEffect(() => { if (Platform.OS !== 'android') return; let tries = 0; const read = () => { const i = insets(); if (i.top || i.bottom) setBars({ paddingTop: i.top, paddingBottom: i.bottom }); else if (++tries < 30) setTimeout(read, 100) }; read() }, [])
   const [mailConf, setMailConf] = useState(mailBox.conf)
   const [wallet, setWallet] = useState({ address: getState('wallet.address'), busy: false, error: null, confirmDrop: false, phrase: null, restore: null })
+  // Settings has two tabs on Android: the phone, and the wallet (what it holds).
+  const [tab, setTab] = useState('phone')
+  const [holdings, setHoldings] = useState(null) // { usdt, eth, at } | { error } | null
+  async function refreshHoldings () {
+    const a = getState('wallet.address'); if (!a) { setHoldings(null); return }
+    setHoldings((h) => ({ ...(h || {}), loading: true }))
+    try { setHoldings(await walletBalances(a)) } catch { setHoldings({ error: 'The test network did not answer.' }) }
+  }
+  useEffect(() => { if (settings && tab === 'wallet') refreshHoldings() }, [settings, tab, wallet.address])
   // No screenshot or screen recording while the recovery phrase is on screen.
   useEffect(() => { secureScreen(!!wallet.phrase || wallet.restore != null) }, [wallet.phrase, wallet.restore])
   const [friendList, setFriendList] = useState([])
@@ -616,7 +625,7 @@ export default function App () {
   // lock, for this one send; the worker checks the address, amount and fee cap again, then signs.
   // Test network only. Nothing about the wallet goes to the log beyond what happened.
   async function deliverPayment (a) {
-    const v = await vaultOpen(`Send ${a.amount} test ETH`, `To ${a.to}, ${a.net}. Network fee at most ${a.fee} ETH.`).catch((e) => ({ error: String(e?.message || e) }))
+    const v = await vaultOpen(`Send ${a.amount} test ${a.asset}`, `To ${a.to}, ${a.net}. Network fee at most ${a.fee} ETH.`).catch((e) => ({ error: String(e?.message || e) }))
     if (!v?.secret) {
       log(`WALLET not sent: ${v?.error === 'cancelled' ? 'cancelled' : 'vault error'}`)
       add({ k: 'note', text: v?.error === 'cancelled' ? 'Not sent: you cancelled.' : `Not sent: ${v?.error || 'the wallet did not open'}.` })
@@ -625,9 +634,9 @@ export default function App () {
     try {
       await startBare()
       // A send that has not answered in 90 s may still go through: say so, never "not sent".
-      const r = await Promise.race([bare.walletSend(v.secret, a.to, a.wei, a.maxFee), new Promise((resolve, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 90000))])
+      const r = await Promise.race([bare.walletSendToken(v.secret, a.token, a.to, a.units, a.maxFee), new Promise((resolve, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 90000))])
       log('WALLET sent')
-      add({ k: 'note', text: `Sent ${a.amount} test ETH. Open the transaction.`, url: `https://sepolia.etherscan.io/tx/${r.hash}` })
+      add({ k: 'note', text: `Sent ${a.amount} test ${a.asset}. Open the transaction.`, url: `https://sepolia.etherscan.io/tx/${r.hash}` })
       return 'sent'
     } catch (e) {
       const unknown = String(e?.message) === 'TIMEOUT'
@@ -1026,40 +1035,47 @@ export default function App () {
       <Modal visible={settings} animationType="slide" transparent onRequestClose={() => setSettings(false)}>
         <KeyboardAvoidingView style={{ flex: 1, justifyContent: 'flex-end' }} behavior="padding">
         <ScrollView style={{ flexGrow: 0, maxHeight: '90%' }} contentContainerStyle={s.sheet} keyboardShouldPersistTaps="handled">
-          <Text style={s.h2}>On this phone</Text>
-          {Object.entries(FEATURES).filter(([, f]) => !f.hidden).map(([name, f]) => (
-            <View key={name} style={s.row}>
-              <View style={{ flex: 1 }}>
-                <Text style={s.rowTitle}>{f.label}</Text>
-                <Text style={s.muted}>{f.detail}, {stateText(features[name])}</Text>
-              </View>
-              {f.required ? null : <Switch value={enabled(name)} onValueChange={(v) => setEnabled(name, v)} trackColor={{ true: C.acc }} />}
-            </View>
-          ))}
-          <Text style={s.h3}>Apps</Text>
-          <View style={s.row}>
-            <View style={{ flex: 1 }}>
-              <Text style={s.rowTitle}>WhatsApp</Text>
-              <Text style={s.muted}>{waLine}</Text>
-            </View>
-            {waAction ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={waAction.run}><Text style={s.btnSmallText}>{waAction.label}</Text></Pressable> : null}
-          </View>
-          <View style={s.row}>
-            <View style={{ flex: 1 }}>
-              <Text style={s.rowTitle}>Email</Text>
-              <Text style={s.muted}>{mailConf ? mailConf.address : 'Not connected'}</Text>
-            </View>
-            {mailConf
-              ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={async () => { await mailBox.disconnect(); setMailConf(null); ctx.current.tools = toolsNow(); ctx.current.me = null }}><Text style={s.btnSmallText}>Disconnect</Text></Pressable>
-              : !mailForm ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={() => setMailForm({ step: 'address', address: '', password: '' })}><Text style={s.btnSmallText}>Connect</Text></Pressable> : null}
-          </View>
           {Platform.OS === 'android'
+            ? (
+              <View style={s.seg} accessibilityRole="tablist">
+                {[['phone', 'Phone'], ['wallet', 'Wallet']].map(([k, label]) => (
+                  <Pressable key={k} accessibilityRole="tab" accessibilityState={{ selected: tab === k }} style={[s.segBtn, tab === k && s.segOn]} onPress={() => setTab(k)}>
+                    <Text style={[s.segText, tab === k && s.segTextOn]}>{label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              )
+            : null}
+          {tab === 'wallet' && Platform.OS === 'android'
+            ? (
+              <View style={{ gap: 16 }}>
+                {wallet.address
+                  ? (
+                    <View style={{ gap: 12 }}>
+                      <Text style={s.muted}>Sepolia test network</Text>
+                      <View style={s.holdRow}>
+                        <Text style={s.holdBig}>{holdings?.usdt ?? (holdings?.error ? '?' : '…')}</Text>
+                        <Text style={s.holdUnit}>USD₮</Text>
+                      </View>
+                      <View style={s.row}>
+                        <Text style={[s.muted, { flex: 1 }]}>{holdings?.error || (holdings?.eth != null ? `${holdings.eth} ETH for network fees` : 'Loading')}</Text>
+                        <Pressable accessibilityRole="button" style={[s.btnSmall, holdings?.loading && s.off]} disabled={!!holdings?.loading} onPress={refreshHoldings}><Text style={s.btnSmallText}>{holdings?.loading ? 'Updating' : 'Refresh'}</Text></Pressable>
+                      </View>
+                      <View style={s.row}>
+                        <Text style={[s.muted, { flex: 1 }]} numberOfLines={1}>{`${wallet.address.slice(0, 8)}…${wallet.address.slice(-6)}`}</Text>
+                        <Pressable accessibilityRole="button" style={s.btnSmall} onPress={() => Share.share({ message: wallet.address })}><Text style={s.btnSmallText}>Share</Text></Pressable>
+                        <Pressable accessibilityRole="link" style={s.btnSmall} onPress={() => Linking.openURL(`https://sepolia.etherscan.io/address/${wallet.address}`)}><Text style={s.btnSmallText}>Explorer</Text></Pressable>
+                      </View>
+                    </View>
+                    )
+                  : null}
+          {true
             ? (
               <View style={{ gap: 8 }}>
                 <View style={s.row}>
                   <View style={{ flex: 1 }}>
-                    <Text style={s.rowTitle}>Wallet (test network)</Text>
-                    <Text style={s.muted} selectable>{wallet.address ? `${wallet.address} on Sepolia` : 'Not set up. Payments open with your fingerprint.'}</Text>
+                    <Text style={s.rowTitle}>{wallet.address ? 'Keys' : 'No wallet yet'}</Text>
+                    <Text style={s.muted}>{wallet.address ? 'Backup and removal' : 'USD₮ on the test network. Payments open with your fingerprint.'}</Text>
                     {wallet.error ? <Text style={s.err}>{wallet.error}</Text> : null}
                   </View>
                   {wallet.address || vaultStatus().exists
@@ -1088,6 +1104,37 @@ export default function App () {
               </View>
               )
             : null}
+              </View>
+              )
+            : (
+              <View>
+          <Text style={s.h2}>On this phone</Text>
+          {Object.entries(FEATURES).filter(([, f]) => !f.hidden).map(([name, f]) => (
+            <View key={name} style={s.row}>
+              <View style={{ flex: 1 }}>
+                <Text style={s.rowTitle}>{f.label}</Text>
+                <Text style={s.muted}>{f.detail}, {stateText(features[name])}</Text>
+              </View>
+              {f.required ? null : <Switch value={enabled(name)} onValueChange={(v) => setEnabled(name, v)} trackColor={{ true: C.acc }} />}
+            </View>
+          ))}
+          <Text style={s.h3}>Apps</Text>
+          <View style={s.row}>
+            <View style={{ flex: 1 }}>
+              <Text style={s.rowTitle}>WhatsApp</Text>
+              <Text style={s.muted}>{waLine}</Text>
+            </View>
+            {waAction ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={waAction.run}><Text style={s.btnSmallText}>{waAction.label}</Text></Pressable> : null}
+          </View>
+          <View style={s.row}>
+            <View style={{ flex: 1 }}>
+              <Text style={s.rowTitle}>Email</Text>
+              <Text style={s.muted}>{mailConf ? mailConf.address : 'Not connected'}</Text>
+            </View>
+            {mailConf
+              ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={async () => { await mailBox.disconnect(); setMailConf(null); ctx.current.tools = toolsNow(); ctx.current.me = null }}><Text style={s.btnSmallText}>Disconnect</Text></Pressable>
+              : !mailForm ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={() => setMailForm({ step: 'address', address: '', password: '' })}><Text style={s.btnSmallText}>Connect</Text></Pressable> : null}
+          </View>
           {mailForm && !mailConf
             ? (
               <View style={{ gap: 8 }}>
@@ -1144,6 +1191,8 @@ export default function App () {
             </View>
           ))}
           {mem ? <Text style={s.muted}>{Math.round(mem.footprintMB)} MB used, {Math.round(mem.availableMB)} MB left of {(mem.totalMB / 1024).toFixed(0)} GB</Text> : null}
+              </View>
+              )}
           <Pressable accessibilityRole="button" style={s.btn} onPress={() => setSettings(false)}><Text style={s.btnText}>Done</Text></Pressable>
         </ScrollView>
         </KeyboardAvoidingView>
@@ -1226,12 +1275,12 @@ function SendCard ({ a, done, onConfirm }) {
   if (a.app === 'calendar' || a.app === 'contact') return <PimCard a={a} done={done} onConfirm={onConfirm} />
   if (a.app === 'wallet') {
     return (
-      <View style={[s.card, s.sendCard]} accessibilityRole="summary" accessibilityLabel={`Send ${a.amount} test ETH to ${a.to}`}>
+      <View style={[s.card, s.sendCard]} accessibilityRole="summary" accessibilityLabel={`Send ${a.amount} test ${a.asset} to ${a.to}`}>
         <View style={s.sendHead}>
           <Text style={s.sendApp}>Wallet</Text>
           <Text style={s.sendTo} numberOfLines={1}>{a.net}</Text>
         </View>
-        <Text style={s.eSubject}>{a.amount} test ETH</Text>
+        <Text style={s.eSubject}>{a.amount} {a.asset}</Text>
         <Text style={s.eBody} selectable>To {a.to}</Text>
         <Text style={s.muted}>Network fee at most {a.fee} ETH. Your fingerprint, face or screen lock confirms.</Text>
         {done
@@ -1387,7 +1436,8 @@ function Card ({ c }) {
     return (
       <View style={s.card}>
         <Text style={s.muted}>Wallet, {c.net}</Text>
-        <Text style={s.cName}>{c.eth} test ETH</Text>
+        <Text style={s.cName}>{c.eth}</Text>
+        {c.fee ? <Text style={s.muted}>{c.fee}</Text> : null}
         <Text style={s.muted} selectable>{c.address}</Text>
       </View>
     )
@@ -1547,6 +1597,14 @@ const s = StyleSheet.create({
   btnGhostText: { color: C.text, fontSize: 16 },
   sheet: { marginTop: 'auto', backgroundColor: C.card, borderTopLeftRadius: 16, borderTopRightRadius: 16, padding: 24, gap: 16, borderColor: C.line, borderWidth: 1 },
   h3: { color: C.muted, fontSize: 13, marginTop: 8 },
+  seg: { flexDirection: 'row', backgroundColor: C.bg, borderRadius: 8, padding: 4, gap: 4, marginBottom: 16 },
+  segBtn: { flex: 1, minHeight: 36, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  segOn: { backgroundColor: C.raised },
+  segText: { color: C.muted, fontSize: 14 },
+  segTextOn: { color: C.text, fontWeight: '600' },
+  holdRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
+  holdBig: { color: C.acc, fontSize: 36, fontWeight: '600', fontVariant: ['tabular-nums'] },
+  holdUnit: { color: C.text, fontSize: 20 },
   btnSmall: { borderColor: C.acc, borderWidth: 1, borderRadius: 8, paddingHorizontal: 16, minHeight: 36, justifyContent: 'center' },
   btnSmallText: { color: C.acc, fontSize: 14, fontWeight: '600' },
   err: { color: C.bad, fontSize: 13 },

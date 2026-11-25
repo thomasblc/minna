@@ -31,7 +31,8 @@ const any = z.object({}).catchall(z.unknown())
 const NETS = { sepolia: { rpc: 'https://ethereum-sepolia-rpc.publicnode.com', chainId: 11155111 } }
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/
 // The most a single send may move and cost, checked here too (the app checks first).
-const MAX_SEND = 5n * 10n ** 16n // 0.05 test ETH
+// Tether Wallet tokens only (USD₮, USA₮, XAU₮, Bitcoin). On the test network: USD₮ test token only.
+const TOKENS = { sepolia: { usdt: { address: '0xd077a400968890eacc75cdc901f0356c943e4fdb', decimals: 6, label: 'USD₮', max: 1000n * 10n ** 6n } } }
 const MAX_FEE = 10n ** 15n // 0.001 test ETH
 let Wallet = null
 async function withAccount (seed, net, fn, maxFee = MAX_FEE) {
@@ -57,22 +58,26 @@ const walletHandlers = {
   } }),
   // The address of a phrase (restoring a wallet the user wrote down).
   walletAddress: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ address: await withAccount(req.seed, req.net || 'sepolia', (a) => a.getAddress()) }) }),
-  // Sends native test ETH, exactly what the user approved: the address, the amount (wei, decimal
-  // string) and the highest fee shown on the card. Anything else is refused here.
-  walletSend: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => {
+  // Sends a Tether Wallet token (USD₮ on the test network: an ERC-20 transfer), exactly what the user
+  // approved: the token, the address, the amount (base units, decimal string) and the highest fee shown
+  // on the card. Native ETH is never sent: it only pays the network fee.
+  walletSendToken: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => {
+    const net = req.net || 'sepolia'
+    const t = TOKENS[net]?.[String(req.token || '').toLowerCase()]
+    if (!t) throw new Error('Only USD₮ can be sent on the test network.')
     if (!ADDRESS.test(String(req.to))) throw new Error('Not an Ethereum address.')
-    const value = BigInt(String(req.wei))
+    const amount = BigInt(String(req.amount))
     const maxFee = BigInt(String(req.maxFee || MAX_FEE))
-    if (value <= 0n) throw new Error('Nothing to send.')
-    if (value > MAX_SEND) throw new Error('Test sends are capped at 0.05 ETH.')
+    if (amount <= 0n) throw new Error('Nothing to send.')
+    if (amount > t.max) throw new Error(`Test sends are capped at ${t.max / 10n ** BigInt(t.decimals)} ${t.label}.`)
     if (maxFee > MAX_FEE) throw new Error('The network fee is above the 0.001 ETH cap.')
-    // What is signed is what was approved: a plain transfer (21,000 gas) whose highest possible fee
-    // is the approved maximum. The network takes less when it can; a fee rise between the card and the
-    // fingerprint makes it slower, never dearer. Plain addresses only (a contract needs more gas).
-    const maxFeePerGas = maxFee / 21000n
+    // A token transfer to a plain address uses about 35,000 to 55,000 gas: 70,000 is its ceiling, and
+    // the most it can cost is the approved maximum. A fee rise only makes it slower, never dearer.
+    const gasLimit = 70000n
+    const maxFeePerGas = maxFee / gasLimit
     const tip = 1500000000n < maxFeePerGas ? 1500000000n : maxFeePerGas
-    return json(await withAccount(req.seed, req.net || 'sepolia', async (a) => {
-      const r = await a.sendTransaction({ to: String(req.to), value, gasLimit: 21000n, maxFeePerGas, maxPriorityFeePerGas: tip })
+    return json(await withAccount(req.seed, net, async (a) => {
+      const r = await a.transfer({ token: t.address, recipient: String(req.to), amount, gasLimit, maxFeePerGas, maxPriorityFeePerGas: tip })
       return { hash: r.hash, fee: String(r.fee ?? maxFee) }
     }, maxFee))
   } })
