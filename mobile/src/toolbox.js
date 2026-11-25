@@ -74,25 +74,42 @@ async function contacts () {
 // ---- location: asked only when a tool needs it -------------------------------------------------
 // The wallet's test network, read without the recovery phrase (a balance needs only the address).
 const SEPOLIA = 'https://ethereum-sepolia-rpc.publicnode.com'
+const SEPOLIA_ID = '0xaa36a7' // 11155111: every read checks it is really the test network
+async function rpc (method, params) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 10000)
+  try {
+    const r = await fetch(SEPOLIA, { method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })
+    const j = await r.json()
+    if (j.error) throw new Error(j.error.message)
+    return j.result
+  } finally { clearTimeout(t) }
+}
+let chainChecked = false
 async function sepoliaRpc (method, params) {
-  const r = await fetch(SEPOLIA, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })
-  const j = await r.json()
-  if (j.error) throw new Error(j.error.message)
-  return j.result
+  if (!chainChecked) { if ((await rpc('eth_chainId', [])) !== SEPOLIA_ID) throw new Error('The wallet network is not the Sepolia test network.'); chainChecked = true }
+  return rpc(method, params)
 }
 const sepoliaBalance = async (address) => BigInt(await sepoliaRpc('eth_getBalance', [address, 'latest']))
-/** 1234500000000000n -> "0.0012345" (no float rounding). */
+/** The most a plain send can cost now: 21,000 gas at (2 x base fee + tip), the price ethers signs with. */
+async function sepoliaMaxFee () {
+  const [block, tip] = await Promise.all([sepoliaRpc('eth_getBlockByNumber', ['latest', false]), sepoliaRpc('eth_maxPriorityFeePerGas', []).catch(() => '0x3b9aca00')])
+  return (2n * BigInt(block.baseFeePerGas || '0x0') + BigInt(tip)) * 21000n
+}
+/** 1234500000000000n -> "0.0012345": every digit, no float rounding. */
 function ethText (wei) {
   const s = wei.toString().padStart(19, '0')
-  const whole = s.slice(0, -18).replace(/^0+(?=\d)/, ''); const frac = s.slice(-18).replace(/0+$/, '').slice(0, 6)
+  const whole = s.slice(0, -18).replace(/^0+(?=\d)/, ''); const frac = s.slice(-18).replace(/0+$/, '')
   return frac ? `${whole}.${frac}` : whole
 }
-/** "0.001" or 0.001 -> wei, exactly; null when it is not a plain decimal. */
+/** "0.03", 0.03, 1e-7 -> wei, exactly (a number goes through its shortest decimal form); null otherwise. */
 function toWei (amount) {
-  const t = typeof amount === 'number' ? amount.toFixed(18).replace(/0+$/, '').replace(/\.$/, '') : String(amount ?? '').trim()
+  let t = typeof amount === 'number' ? (Number.isFinite(amount) ? amount.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 18 }) : '') : String(amount ?? '').trim()
+  t = t.replace(',', '.')
   const m = /^(\d+)(?:\.(\d{1,18}))?$/.exec(t)
   return m ? BigInt(m[1]) * 10n ** 18n + BigInt((m[2] || '').padEnd(18, '0') || '0') : null
 }
+/** The amounts the user said, in wei ("0.01", "0,01"). */
+const saidAmounts = (text) => (String(text || '').match(/\d+(?:[.,]\d+)?/g) || []).map(toWei).filter((w) => w != null)
 
 async function here (ctx) {
   // A fix younger than 10 minutes is reused (a session can last while the user moves).
@@ -487,21 +504,24 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
     async send_crypto ({ to, amount }, ctx) {
       const from = getState('wallet.address')
       if (!from) return { text: 'There is no wallet on this phone yet: the user can create one in Settings, Wallet.' }
-      const addr = String(to || '').trim()
-      if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) return { text: 'That is not an Ethereum address (0x followed by 40 characters). Ask the user for it.' }
-      // The address must be the one the user gave, character for character: a model can change one.
-      if (!String(ctx?.heard || ctx?.said || '').includes(addr.toLowerCase())) return { text: 'The address is not the one the user gave. Ask the user to say or paste it again.' }
+      // The address and the amount must be the user's own, from this request: a model can change one
+      // character, and a message or a page read earlier must never choose where money goes.
+      const words = String(ctx?.heardRaw || ctx?.heard || '')
+      const said = (words.match(/(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g) || [])
+      const addr = said.find((a) => a.toLowerCase() === String(to || '').trim().toLowerCase()) || (said.length === 1 ? said[0] : null)
+      if (!addr) return { text: said.length > 1 ? 'Several addresses were given: ask the user which one.' : 'There is no full Ethereum address (0x followed by 40 characters) in what the user said. Ask the user to paste it.' }
       const wei = toWei(amount)
       if (wei == null || wei <= 0n) return { text: 'How much? Ask the user for an amount in ETH.' }
+      if (!saidAmounts(words.replace(addr, '')).some((w) => w === wei)) return { text: 'The amount is not one the user said. Ask the user how much to send.' }
       if (wei > 5n * 10n ** 16n) return { text: 'Test sends are capped at 0.05 ETH. Ask for a smaller amount.' }
-      const [have, gas] = await Promise.all([sepoliaBalance(from), sepoliaRpc('eth_gasPrice', [])]).catch(() => [null, null])
-      if (have == null) return { text: 'The test network did not answer. Try again in a moment.', error: true }
-      const fee = BigInt(gas) * 21000n
-      if (have < wei + fee) return { text: `Not enough in the wallet: it holds ${ethText(have)} test ETH, and this needs ${ethText(wei + fee)} with the network fee.` }
-      const summary = `Send ${ethText(wei)} test ETH to ${addr.slice(0, 6)}…${addr.slice(-4)}? About ${ethText(fee)} ETH network fee. You confirm with your fingerprint.`
+      let have, maxFee
+      try { [have, maxFee] = await Promise.all([sepoliaBalance(from), sepoliaMaxFee()]) } catch (e) { return { text: `The test network did not answer (${e?.message || e}). Try again in a moment.`, error: true } }
+      if (maxFee > 10n ** 15n) return { text: 'The test network fee is unusually high right now (over 0.001 ETH). Try again later.' }
+      if (have < wei + maxFee) return { text: `Not enough in the wallet: it holds ${ethText(have)} test ETH, and this needs up to ${ethText(wei + maxFee)} with the network fee.` }
+      const summary = `Send ${ethText(wei)} test ETH to ${addr.slice(0, 10)}…${addr.slice(-8)}? Network fee at most ${ethText(maxFee)} ETH. You confirm with your fingerprint.`
       return {
-        text: `Waiting for the user to confirm: ${ethText(wei)} test ETH to ${addr}.`,
-        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', to: addr, handle: addr, wei: String(wei), amount: ethText(wei), fee: ethText(fee), net: 'Sepolia test network', summary }
+        text: `Waiting for the user to confirm: ${ethText(wei)} test ETH.`,
+        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', to: addr, handle: addr, wei: String(wei), amount: ethText(wei), maxFee: String(maxFee), fee: ethText(maxFee), net: 'Sepolia test network', summary }
       }
     },
 

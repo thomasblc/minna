@@ -253,6 +253,11 @@ class JarvisNativeModule : Module() {
       JarvisVault.open(context, a, title, subtitle) { secret, err -> promise.resolve(if (secret != null) mapOf("secret" to secret) else mapOf("error" to (err ?: "cancelled"))) }
     }
     Function("vaultDrop") { JarvisVault.drop(context); true }
+    // While the recovery phrase is on screen: no screenshot, no screen recording, blank in Recents.
+    Function("secureScreen") { on: Boolean ->
+      appContext.currentActivity?.let { a -> a.runOnUiThread { if (on) a.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) else a.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) } }
+      true
+    }
 
     // ---- Android only -------------------------------------------------------------------------
 

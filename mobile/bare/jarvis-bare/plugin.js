@@ -15,7 +15,6 @@ import fs from 'bare-fs'
 import Hyperswarm from 'hyperswarm'
 import hcrypto from 'hypercore-crypto'
 import { createFriends, busyFor } from '../../../core/friends.mjs'
-import WalletManagerEvm from '@tetherto/wdk-wallet-evm'
 
 // The mail client uses Buffer and TextDecoder as globals (Node has both).
 if (!globalThis.Buffer) globalThis.Buffer = BareBuffer
@@ -26,36 +25,53 @@ const any = z.object({}).catchall(z.unknown())
 
 // ---- The wallet (Tether's WDK), test network only ---------------------------------------------------
 // The recovery phrase lives in the app's vault (Android Keystore, opened only by the user's fingerprint,
-// face or screen lock); each signing request brings it, and the keys are wiped when the request ends.
-// Only Sepolia (Ethereum's test network, worthless coins) until the wallet has been reviewed.
+// face or screen lock); each signing request brings it. Only Sepolia (Ethereum's test network,
+// worthless coins) until the wallet has been reviewed for real money. WDK and ethers are loaded on
+// the first wallet request only (the iPhone, which has no wallet yet, never evaluates them).
 const NETS = { sepolia: { rpc: 'https://ethereum-sepolia-rpc.publicnode.com', chainId: 11155111 } }
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/
-async function withAccount (seed, net, fn) {
+// The most a single send may move and cost, checked here too (the app checks first).
+const MAX_SEND = 5n * 10n ** 16n // 0.05 test ETH
+const MAX_FEE = 10n ** 15n // 0.001 test ETH
+let Wallet = null
+async function withAccount (seed, net, fn, maxFee = MAX_FEE) {
   const n = NETS[net]
   if (!n) throw new Error(`Only the test network is allowed (${Object.keys(NETS).join(', ')}).`)
-  if (!WalletManagerEvm.isValidSeedPhrase(String(seed || ''))) throw new Error('The recovery phrase is not valid.')
-  // transferMaxFee: no transfer may cost more than 0.001 ETH in fees.
-  const w = new WalletManagerEvm(String(seed), { provider: n.rpc, transferMaxFee: 10n ** 15n })
-  try { return await fn(await w.getAccount(0)) } finally { try { w.dispose?.() } catch {} }
+  Wallet ||= (await import('@tetherto/wdk-wallet-evm')).default
+  if (!Wallet.isValidSeedPhrase(String(seed || ''))) throw new Error('The recovery phrase is not valid.')
+  // chainId pins the network (ethers then never asks the RPC which chain it is, and never loops
+  // retrying while offline); transactionMaxFee caps native sends, transferMaxFee token sends.
+  const w = new Wallet(String(seed), { provider: n.rpc, chainId: n.chainId, transactionMaxFee: maxFee, transferMaxFee: maxFee })
+  try { return await fn(await w.getAccount(0)) } finally {
+    try { w._provider?.destroy?.() } catch {}
+    try { w.dispose?.() } catch {}
+  }
 }
 const walletHandlers = {
-  // A new 12-word recovery phrase from WDK (its own secure randomness) and its address.
+  // A new 12-word recovery phrase from WDK (bip39 over the worker's secure randomness) and its address.
   walletCreate: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => {
-    const seed = WalletManagerEvm.getRandomSeedPhrase(12)
+    Wallet ||= (await import('@tetherto/wdk-wallet-evm')).default
+    const seed = Wallet.getRandomSeedPhrase(12)
     const address = await withAccount(seed, req.net || 'sepolia', (a) => a.getAddress())
     return { seed, address }
   } }),
+  // The address of a phrase (restoring a wallet the user wrote down).
   walletAddress: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ address: await withAccount(req.seed, req.net || 'sepolia', (a) => a.getAddress()) }) }),
-  // Sends native test ETH (wei as a decimal string). The app asked the user (card + fingerprint) first.
+  // Sends native test ETH, exactly what the user approved: the address, the amount (wei, decimal
+  // string) and the highest fee shown on the card. Anything else is refused here.
   walletSend: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => {
     if (!ADDRESS.test(String(req.to))) throw new Error('Not an Ethereum address.')
     const value = BigInt(String(req.wei))
+    const maxFee = BigInt(String(req.maxFee || MAX_FEE))
     if (value <= 0n) throw new Error('Nothing to send.')
+    if (value > MAX_SEND) throw new Error('Test sends are capped at 0.05 ETH.')
+    if (maxFee > MAX_FEE) throw new Error('The network fee is above the 0.001 ETH cap.')
     return json(await withAccount(req.seed, req.net || 'sepolia', async (a) => {
       const q = await a.quoteSendTransaction({ to: String(req.to), value })
+      if (BigInt(q.fee) > maxFee) throw new Error('The network fee went up since you approved it. Ask again.')
       const r = await a.sendTransaction({ to: String(req.to), value })
       return { hash: r.hash, fee: String(r.fee ?? q.fee) }
-    }))
+    }, maxFee))
   } })
 }
 const json = (v) => JSON.parse(JSON.stringify(v)) // Dates to strings: replies must be plain JSON

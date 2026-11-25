@@ -34,21 +34,28 @@ for s in "${SETTINGS[@]}"; do
   name=${s%%|*}; a=${s#*|}
   [ -n "$ONLY" ] && [[ " $ONLY " != *" $name "* ]] && continue
   echo "== $name: $a"
-  adb shell am force-stop $PKG
-  # A force-stop turns the WhatsApp sender off: back on, added to what is there.
-  cur=$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')
-  case ":$cur:" in *":$SENDER:"*) ;; *) adb shell settings put secure enabled_accessibility_services "$( [ -z "$cur" ] || [ "$cur" = null ] && echo "$SENDER" || echo "$cur:$SENDER")" ;; esac
-  adb logcat -c
-  adb logcat -s Jarvis:I > "$OUT/$name.log" 2>&1 &
-  LC=$!
-  sleep 1
-  adb shell am start -n $PKG/.MainActivity --es args "'--probe --bench=llm --pim=test --token=$TOK $a'" > /dev/null
-  # A setting whose bench has not started 4 minutes after launch is skipped (it hung once).
-  for i in $(seq 1 200); do
-    sleep 3; grep -q "PROBE done" "$OUT/$name.log" && break
-    [ "$i" -ge 80 ] && ! grep -q "BENCH config" "$OUT/$name.log" && { echo "   (bench did not start: skipped)"; break; }
+  # After a force-stop the notification listener restarts Jarvis's process by itself, with no
+  # arguments, and a later "am start" only brings that one to the front (the setting is then never
+  # applied: seen 2026-11-25). So: start with -S (stop and start in one go), check that the bench
+  # started with this setting, and try again up to three times.
+  started=0
+  for attempt in 1 2 3; do
+    adb shell am force-stop $PKG
+    cur=$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')
+    case ":$cur:" in *":$SENDER:"*) ;; *) adb shell settings put secure enabled_accessibility_services "$( [ -z "$cur" ] || [ "$cur" = null ] && echo "$SENDER" || echo "$cur:$SENDER")" ;; esac
+    adb logcat -c
+    adb logcat -s Jarvis:I > "$OUT/$name.log" 2>&1 &
+    LC=$!
+    adb shell am start -S -n $PKG/.MainActivity --es args "'--probe --bench=llm --pim=test --token=$TOK $a'" > /dev/null
+    for _ in $(seq 1 60); do sleep 3; grep -q "BENCH start" "$OUT/$name.log" && { started=1; break; }; grep -q "PROBE done" "$OUT/$name.log" && break; done
+    [ $started = 1 ] && break
+    echo "   (attempt $attempt: the bench did not start, again)"
+    kill $LC 2>/dev/null
   done
-  grep -q "PROBE done" "$OUT/$name.log" || echo "   (no PROBE done after 10 min)"
+  if [ $started = 1 ]; then
+    for _ in $(seq 1 200); do sleep 3; grep -q "PROBE done" "$OUT/$name.log" && break; done
+    grep -q "PROBE done" "$OUT/$name.log" || echo "   (no PROBE done after 10 min)"
+  fi
   kill $LC 2>/dev/null
   grep -E "BENCH turn" "$OUT/$name.log" | sed 's/.*BENCH turn /   /' | cut -c1-140
 done

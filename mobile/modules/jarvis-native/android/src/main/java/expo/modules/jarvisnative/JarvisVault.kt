@@ -10,6 +10,8 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import java.io.FileOutputStream
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -27,7 +29,12 @@ import javax.crypto.spec.GCMParameterSpec
 object JarvisVault {
   private const val ALIAS = "jarvis-wallet-vault"
   private const val FILE = "wallet.vault"
-  private const val AUTH = BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+  // Fingerprint, face or the screen lock. Android 10 cannot combine the screen lock with a Keystore
+  // key in the prompt: a strong fingerprint or face only there.
+  private val AUTH = if (Build.VERSION.SDK_INT >= 30) BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+    else BiometricManager.Authenticators.BIOMETRIC_STRONG
+  // One system prompt at a time: a second one would orphan the first one's answer.
+  @Volatile private var prompting = false
 
   private fun file(ctx: Context) = File(ctx.filesDir, FILE)
   fun exists(ctx: Context) = file(ctx).exists()
@@ -49,9 +56,10 @@ object JarvisVault {
       .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
       .setKeySize(256)
       .setUserAuthenticationRequired(true)
-      // A new fingerprint added later makes the key unusable: someone who adds their own finger
-      // cannot open the wallet with it.
-      .setInvalidatedByBiometricEnrollment(true)
+      // The key is bound to the screen lock (fingerprint, face or PIN all open it), so a new
+      // fingerprint must not make it unusable: that only lost wallets. Removing the screen lock
+      // does make it unusable (Android's rule): the recovery phrase shown at creation restores it.
+      .setInvalidatedByBiometricEnrollment(false)
       .apply {
         // Authenticate for every single use (timeout 0), with a fingerprint, a face or the screen lock.
         if (Build.VERSION.SDK_INT >= 30) setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL)
@@ -62,6 +70,12 @@ object JarvisVault {
   }
 
   private fun prompt(activity: FragmentActivity, title: String, subtitle: String, cipher: Cipher, done: (Cipher?, String?) -> Unit) {
+    // The prompt only shows on a screen in front: behind (screen off, another app) it would never
+    // answer, and the caller would wait forever.
+    if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return done(null, "Jarvis must be on screen to ask for your fingerprint.")
+    if (prompting) return done(null, "A fingerprint request is already open.")
+    prompting = true
+    val finish: (Cipher?, String?) -> Unit = { c, e -> prompting = false; done(c, e) }
     val info = BiometricPrompt.PromptInfo.Builder()
       .setTitle(title)
       .setSubtitle(subtitle)
@@ -70,21 +84,24 @@ object JarvisVault {
       .build()
     activity.runOnUiThread {
       val p = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), object : BiometricPrompt.AuthenticationCallback() {
-        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { done(result.cryptoObject?.cipher, null) }
-        override fun onAuthenticationError(code: Int, msg: CharSequence) { done(null, if (code == BiometricPrompt.ERROR_USER_CANCELED || code == BiometricPrompt.ERROR_NEGATIVE_BUTTON || code == BiometricPrompt.ERROR_CANCELED) "cancelled" else msg.toString()) }
+        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) { finish(result.cryptoObject?.cipher, null) }
+        override fun onAuthenticationError(code: Int, msg: CharSequence) { finish(null, if (code == BiometricPrompt.ERROR_USER_CANCELED || code == BiometricPrompt.ERROR_NEGATIVE_BUTTON || code == BiometricPrompt.ERROR_CANCELED) "cancelled" else msg.toString()) }
         // A finger that does not match: the system prompt says so and lets the user try again.
         override fun onAuthenticationFailed() {}
       })
-      p.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+      try { p.authenticate(info, BiometricPrompt.CryptoObject(cipher)) } catch (e: Exception) { finish(null, e.message ?: "The fingerprint prompt could not open.") }
     }
   }
 
-  /** Keeps a new secret, after the user authenticates. Replaces the one kept before. */
+  /** Keeps a new secret, after the user authenticates. Never replaces one already kept (remove it first). */
   fun store(ctx: Context, activity: FragmentActivity, secret: String, title: String, subtitle: String, done: (String?) -> Unit) {
+    if (exists(ctx)) return done("A wallet is already on this phone. Remove it first.")
     val cipher = try {
       Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key(true)) }
     } catch (e: KeyPermanentlyInvalidatedException) {
-      drop(ctx); return done("The wallet key was reset because the phone's fingerprints changed. Try again.")
+      // No wallet file here (checked above): only the unused key is reset.
+      try { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS) } catch (_: Exception) {}
+      return done("The vault key was reset because the screen lock changed. Try again.")
     } catch (e: Exception) { return done(e.message ?: "The vault could not start.") }
     prompt(activity, title, subtitle, cipher) { c, err ->
       if (c == null) return@prompt done(err ?: "cancelled")
@@ -92,8 +109,8 @@ object JarvisVault {
         val ct = c.doFinal(secret.toByteArray(Charsets.UTF_8))
         val blob = Base64.encodeToString(c.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP)
         val tmp = File(ctx.filesDir, "$FILE.tmp")
-        tmp.writeText(blob)
-        tmp.renameTo(file(ctx))
+        FileOutputStream(tmp).use { out -> out.write(blob.toByteArray(Charsets.UTF_8)); out.fd.sync() }
+        if (!tmp.renameTo(file(ctx))) { tmp.delete(); return@prompt done("The wallet could not be saved on this phone.") }
         done(null)
       } catch (e: Exception) { done(e.message ?: "The secret could not be kept.") }
     }
@@ -109,7 +126,7 @@ object JarvisVault {
       val k = key(false) ?: return done(null, "The wallet key is missing.")
       Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, k, GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP))) }
     } catch (e: KeyPermanentlyInvalidatedException) {
-      return done(null, "The phone's fingerprints changed since the wallet was made, so its key no longer opens. Restore the wallet from its recovery phrase.")
+      return done(null, "The screen lock changed since the wallet was made, so its key no longer opens. Remove the wallet and restore it from the 12 words you wrote down.")
     } catch (e: Exception) { return done(null, e.message ?: "The vault could not start.") }
     prompt(activity, title, subtitle, cipher) { c, err ->
       if (c == null) return@prompt done(null, err ?: "cancelled")

@@ -139,7 +139,7 @@ export const TOOLS = {
     device: 'phone',
     def: fn('send_crypto', "Send test ETH from the user's own wallet on this phone to an Ethereum address (0x...). The user confirms with their fingerprint before anything is sent", {
       to: { type: 'string', description: 'The 0x address, exactly as the user gave it' },
-      amount: { type: 'number', description: 'How much ETH, for example 0.001' }
+      amount: { type: 'string', description: 'How much ETH, exactly as the user said it' }
     }, ['to', 'amount'])
   },
   save_contact: {
@@ -184,7 +184,7 @@ const HINTS = [
   [/\b(calendar|agenda|schedule|scheduled|meeting|meetings|appointment|event|events|dentist|doctor|what'?s on|what is on|what do i have|do i have (?:anything|something)|anything (?:on|planned)|am i free|my next|book|plan|reschedule|move my|cancel my|cancel the)\b|calendrier|rendez-vous|r[ée]union|qu.?est-ce que j.?ai|j.?ai quoi|ai-je|qu.?est-ce qui est pr[ée]vu|suis-je libre|annule|d[ée]place|planifie/i, ['read_calendar', 'create_event', 'change_event', 'find_contact']],
   [/\b(save|add|new number|new email|new address|update|changed? (?:his|her|their)|contact card|from now on)\b|enregistre|ajoute|nouveau num[ée]ro|nouvelle adresse/i, ['save_contact', 'find_contact']],
   [/\b(free|available|availability|busy)\b|dispo|libre/i, ['ask_friend_availability', 'read_calendar']],
-  [/\b(wallet|balance|crypto|eth|ether|usdt|usd₮|pay|send money|transfer|0x[0-9a-f]{6,})\b|portefeuille|solde|paye|virement/i, ['wallet_balance', 'send_crypto']],
+  [/\b(wallet|crypto|ethereum|eth|ether|testnet|sepolia|0x[0-9a-f]{6,})\b|portefeuille|send \S+ eth/i, ['wallet_balance', 'send_crypto']],
   [/\b(who|what|when|search|look up|google|news|latest|score|won|price|open|close|closes|hours|how much|how many|is it true|president)\b|qui a|cherche|combien|prix/i, ['web_search']]
 ]
 const EVERYDAY = ['web_search', 'get_weather', 'read_messages', 'send_message', 'find_contact', 'get_location']

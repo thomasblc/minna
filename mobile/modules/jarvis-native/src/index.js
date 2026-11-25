@@ -79,3 +79,5 @@ export const vaultStatus = () => { try { return Native.vaultStatus?.() || { exis
 export const vaultStore = (secret, title, subtitle = '') => Native.vaultStore ? Native.vaultStore(String(secret), String(title), String(subtitle)) : Promise.resolve({ error: 'This phone has no wallet vault.' })
 export const vaultOpen = (title, subtitle = '') => Native.vaultOpen ? Native.vaultOpen(String(title), String(subtitle)) : Promise.resolve({ error: 'This phone has no wallet vault.' })
 export const vaultDrop = () => { try { return !!Native.vaultDrop?.() } catch { return false } }
+// Android: no screenshot or screen recording of Jarvis while on (the recovery phrase on screen).
+export const secureScreen = (on) => { try { return !!Native.secureScreen?.(!!on) } catch { return false } }

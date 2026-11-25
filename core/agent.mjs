@@ -242,6 +242,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
   let tokens = 0
   ctx.said = said // tools may need the user's words (which of a person's addresses they meant)
   ctx.heard = String(text || '').toLowerCase() // this request alone (a day said now beats one said before)
+  ctx.heardRaw = String(text || '') // the same, as typed (an address keeps its capitals)
   // Who a message goes to must come from the user: named now, named earlier in the conversation, or
   // found by a contact search for a name the user said. A small model otherwise fills an empty "to"
   // with a name from its examples ("send my location" went to "Mom", then to three Sarahs).

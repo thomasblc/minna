@@ -1,3 +1,17 @@
+// The wallet's ethers must get the stand-in for ws (shims/ws-stub, set by "overrides" in package.json):
+// the real ws pulls Node-only addons that make the Bare worker bundle fail. npm resolves that file:
+// override relative to node_modules/ethers (npm 11), so a fresh install with another npm can miss it.
+try {
+  const fs = require('fs'); const path = require('path')
+  // Where Node looks for ethers's ws: its own node_modules first, then the project's.
+  const own = path.join(__dirname, 'node_modules/ethers/node_modules/ws/package.json')
+  const top = path.join(__dirname, 'node_modules/ws/package.json')
+  const ws = fs.existsSync(path.join(__dirname, 'node_modules/ethers')) ? JSON.parse(fs.readFileSync(fs.existsSync(own) ? own : top, 'utf8')) : { version: 'jarvis-stub (no ethers)' }
+  if (!/jarvis-stub/.test(ws.version)) throw new Error(`ethers resolves the real ws ${ws.version}`)
+} catch (e) {
+  if (e) throw new Error(`Jarvis wallet: ${e.message}. Run npm install in mobile/ (overrides.ethers.ws -> shims/ws-stub).`)
+}
+
 // Jarvis on iPhone. Native build only (the QVAC plugin bundles the Bare worker at prebuild,
 // so Expo Go cannot run it). Reference phone: iPhone 13, 4 GB.
 export default {
