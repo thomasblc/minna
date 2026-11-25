@@ -1,7 +1,10 @@
 // QVAC Library 2.0 tokens for Jarvis, from the QVAC Blueprint UI kit (src/theme/tokens/figma.generated.ts,
 // read 2026-11-25). Values are Figma's: never edit one by hand, re-copy them when the library changes.
 // Names follow Figma: colors.Surface['primary-elevated'] is "Surface/primary-elevated".
-import { Geist_400Regular, Geist_500Medium, Geist_600SemiBold } from '@expo-google-fonts/geist'
+// One import per weight: the package index would bundle all 18 Geist files (1.6 MB).
+import { Geist_400Regular } from '@expo-google-fonts/geist/400Regular'
+import { Geist_500Medium } from '@expo-google-fonts/geist/500Medium'
+import { Geist_600SemiBold } from '@expo-google-fonts/geist/600SemiBold'
 
 export const fontFiles = { Geist_400Regular, Geist_500Medium, Geist_600SemiBold }
 
