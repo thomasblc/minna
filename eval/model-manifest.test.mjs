@@ -80,10 +80,10 @@ test('a name or a path that is not in the manifest is refused', async () => {
 // can never delete the real file.
 const REAL_CACHE = path.join(REAL_HOME, '.qvac', 'models')
 const real = fs.existsSync(REAL_CACHE) ? fs.readdirSync(REAL_CACHE).find((f) => f.endsWith(`_${NAME}`) && fs.statSync(path.join(REAL_CACHE, f)).size === MODELS[NAME].size) : null
-test('a real file already downloaded passes and is returned as a local path', { skip: !real }, async () => {
+test('a real file already downloaded passes and is returned as a local path', { skip: !real }, async (t) => {
   const { home: h, cache } = home()
   const link = path.join(cache, CACHE_NAMES[NAME][1])
-  try { fs.linkSync(path.join(REAL_CACHE, real), link) } catch { return }
+  try { fs.linkSync(path.join(REAL_CACHE, real), link) } catch { t.skip('no hard link possible from the real cache'); return }
   const { verifiedPath } = await modelsWithHome(h)
   assert.equal(await verifiedPath(NAME, noDownload), link)
 })

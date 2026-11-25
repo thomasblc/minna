@@ -36,7 +36,7 @@ async function refresh () {
   let r
   try { r = await fetch('/api/state') } catch { return }
   // A server started again has a new launch token: this tab's cookie is from the old one.
-  if (r.status === 403) { showError('Jarvis restarted: open the new link it printed.'); return }
+  if (r.status === 403) { showError('This page has no key for this Jarvis: open the link Jarvis printed when it started.'); return }
   try { S = await r.json() } catch { return }
   $('models').replaceChildren(...Object.entries(MODEL_NAMES).map(([k, name]) => { const li = el('li', null, name); li.dataset.s = S.models[k]; li.title = `${S.labels[k]}: ${S.models[k]}`; return li }))
   const A = { ok: 'Ready', home: S.settings.homeCity, 'needs-fda': 'Needs access', 'needs-ax': 'Needs access', error: 'Not found', test: 'Test data', off: 'Off', 'not-installed': 'Not installed' }
