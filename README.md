@@ -23,7 +23,8 @@ npm run app     # builds dist/Jarvis.app (278 MB, Electron) and opens it
 
 Or without the app: `node server.js` from the repo root, then open the
 `open http://127.0.0.1:3112/?t=...` URL it prints (a new token at each launch; the API refuses
-requests without it). Press **Start**, say "Jarvis, ...". The keyboard icon switches to typing.
+requests without it). The link lands in the browser's history, which other programs of your
+account can read while that server runs: a dev convenience, not the app's door. Press **Start**, say "Jarvis, ...". The keyboard icon switches to typing.
 Settings (top right): Test data, Really send, Home city, Phone access, Clear chat.
 
 `Jarvis.app` runs this folder in place (its path is baked in), so code changes need no rebuild.

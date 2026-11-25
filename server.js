@@ -383,7 +383,10 @@ function sameOrigin (req) {
 // carries the port: cookies are not separated by port, and two servers can run side by side.
 const TOKEN = crypto.randomBytes(32).toString('base64url')
 const TOKEN_COOKIE = `t${PORT}`
-const sameToken = (a) => typeof a === 'string' && a.length === TOKEN.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(TOKEN))
+// Compared as SHA-256 digests: same length whatever was sent (a non-ASCII value has more bytes than
+// characters, and timingSafeEqual throws on different lengths), and still in constant time.
+const digest = (v) => crypto.createHash('sha256').update(String(v)).digest()
+const sameToken = (a) => typeof a === 'string' && crypto.timingSafeEqual(digest(a), digest(TOKEN))
 const cookieOf = (req, name) => new RegExp(`(?:^|;\\s*)${name}=([\\w-]+)`).exec(req.headers.cookie || '')?.[1]
 
 async function handle (req, res) {
@@ -532,7 +535,7 @@ const LAN = lanAddresses()
 const PHONE_HOSTS = new Set([`localhost:${PHONE_PORT}`, `127.0.0.1:${PHONE_PORT}`, ...LAN.map((a) => `${a}:${PHONE_PORT}`)])
 const phoneUrl = LAN.length ? `https://${LAN[0]}:${PHONE_PORT}/?k=${KEY}` : null
 const cookieKey = (req) => /(?:^|;\s*)k=([\w-]+)/.exec(req.headers.cookie || '')?.[1]
-const sameKey = (a) => typeof a === 'string' && a.length === KEY.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(KEY))
+const sameKey = (a) => typeof a === 'string' && crypto.timingSafeEqual(digest(a), digest(KEY))
 let phoneServer = null
 let phoneQr = null
 async function setPhone (on) {

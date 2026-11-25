@@ -56,6 +56,12 @@ test('the token URL sets the cookie; a wrong token does not', async () => {
   assert.equal(r.status, 303)
   assert.match(r.headers.get('set-cookie'), new RegExp(`^t${PORT}=${token}; Path=/; HttpOnly; SameSite=Strict`))
 })
+test('a token with non-ASCII characters is refused, and the server stays up', async () => {
+  const odd = encodeURIComponent('é'.repeat(token.length))
+  assert.equal((await fetch(`${BASE}/?t=${odd}`, { redirect: 'manual' })).status, 403)
+  assert.equal((await fetch(`${BASE}/api/state`, { headers: { cookie: `t${PORT}=${'é'.repeat(token.length)}` } }).catch(() => ({ status: 'error' }))).status, 403)
+  assert.equal((await fetch(`${BASE}/api/state`, { headers: { cookie: cookie() } })).status, 200)
+})
 test('the page itself loads without the token', async () => {
   assert.equal((await fetch(`${BASE}/`)).status, 200)
 })

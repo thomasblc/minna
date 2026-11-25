@@ -10,6 +10,7 @@ import { memory, getState, setState, log, imageLoad, imageUnload, soc, externalD
 import { Paths, File } from 'expo-file-system'
 import { Platform } from 'react-native'
 import { verifiedModel, verifiedLocal } from './models'
+import { MODELS } from '../../core/model-manifest.mjs'
 
 // Where BotPsy runs. iPhone: every layer on the GPU (2x faster, measured). Android: depends on the
 // GPU (Adreno: OpenCL, Mali: Vulkan); a measured choice can be pinned with setState('llm.place').
@@ -34,7 +35,7 @@ export const FEATURES = {
     load: async () => sdk.loadModel({
       // getState('brain.file'): another published BotPsy file, for speed tests (--brain=<file>).
       // Checked against core/model-manifest.mjs first: a file with the wrong hash is deleted, never loaded.
-      modelSrc: getState('brain.local') ? await verifiedLocal(`${externalDir()}/brain/${getState('brain.local')}`) : await verifiedModel(getState('brain.file') || 'botpsy-0.8b-q4_k_m-imat.gguf', progress('brain')),
+      modelSrc: getState('brain.local') ? await verifiedLocal(`${externalDir()}/brain/${getState('brain.local')}`) : await verifiedModel(MODELS[getState('brain.file')]?.repo ? getState('brain.file') : 'botpsy-0.8b-q4_k_m-imat.gguf', progress('brain')),
       modelType: 'llm',
       // Every layer on the GPU: measured 44 tok/s on an iPhone 13, against 22 with the default placement.
       modelConfig: { ctx_size: 8192, tools: true, ...llmPlace(), cache_share_across_keys: true },

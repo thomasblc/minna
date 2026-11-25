@@ -34,36 +34,56 @@ async function modelsWithHome (home) {
 }
 const noDownload = { downloadAsset: async () => { throw new Error('no download in this test') } }
 
-test('Jarvis\'s own cache file with wrong bytes is deleted and not loaded', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-models-'))
-  const cache = path.join(home, '.qvac', 'models'); fs.mkdirSync(cache, { recursive: true })
-  const name = 'transcribepsy-250m-eu-sub.gguf'
-  const bad = path.join(cache, CACHE_NAMES[name][1])
-  fs.writeFileSync(bad, ''); fs.truncateSync(bad, MODELS[name].size) // right size, wrong bytes
-  const { verifiedPath } = await modelsWithHome(home)
-  await assert.rejects(verifiedPath(name, noDownload), (e) => e instanceof ModelCheckError && /did not match its checksum/.test(e.message))
+function home () {
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-models-'))
+  fs.mkdirSync(path.join(h, '.qvac', 'models'), { recursive: true })
+  return { home: h, cache: path.join(h, '.qvac', 'models') }
+}
+const NAME = 'transcribepsy-250m-eu-sub.gguf'
+const fake = (file, size) => { fs.writeFileSync(file, ''); fs.truncateSync(file, size) } // right size, wrong bytes
+
+test('Jarvis\'s own download with wrong bytes is deleted and not loaded', async () => {
+  const { home: h, cache } = home()
+  const bad = path.join(cache, CACHE_NAMES[NAME][0]); fake(bad, MODELS[NAME].size)
+  const { verifiedPath } = await modelsWithHome(h)
+  await assert.rejects(verifiedPath(NAME, noDownload), (e) => e instanceof ModelCheckError && /did not match its checksum/.test(e.message))
   assert.equal(fs.existsSync(bad), false)
 })
-test('another recipe\'s copy with the same name and wrong bytes is skipped, not deleted', async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-models-'))
-  const cache = path.join(home, '.qvac', 'models'); fs.mkdirSync(cache, { recursive: true })
-  const name = 'transcribepsy-250m-eu-sub.gguf'
-  const other = path.join(cache, `0123456789abcdef_${name}`)
-  fs.writeFileSync(other, 'not a model')
+test('a download cut halfway is resumed, not deleted', async () => {
+  const { home: h, cache } = home()
+  const part = path.join(cache, CACHE_NAMES[NAME][0]); fake(part, 1000)
   let asked = null
-  const { verifiedPath } = await modelsWithHome(home)
-  await assert.rejects(verifiedPath(name, { downloadAsset: async (o) => { asked = o.assetSrc } }), ModelCheckError)
-  assert.equal(asked, pinnedUrl(name)) // it downloads the pinned commit instead
+  const { verifiedPath } = await modelsWithHome(h)
+  await assert.rejects(verifiedPath(NAME, { downloadAsset: async (o) => { asked = o.assetSrc; assert.equal(fs.existsSync(part), true) } }), /did not finish/)
+  assert.equal(asked, pinnedUrl(NAME))
+  assert.equal(fs.existsSync(part), true)
+})
+test('the older resolve/main copy or another recipe\'s copy with wrong bytes is skipped, never deleted', async () => {
+  const { home: h, cache } = home()
+  const older = path.join(cache, CACHE_NAMES[NAME][1]); fake(older, MODELS[NAME].size)
+  const other = path.join(cache, `0123456789abcdef_${NAME}`); fs.writeFileSync(other, 'not a model')
+  let asked = null
+  const { verifiedPath } = await modelsWithHome(h)
+  await assert.rejects(verifiedPath(NAME, { downloadAsset: async (o) => { asked = o.assetSrc } }), /was not where the download/)
+  assert.equal(asked, pinnedUrl(NAME)) // it downloads the pinned commit instead
+  assert.equal(fs.existsSync(older), true)
   assert.equal(fs.existsSync(other), true)
 })
 test('a name or a path that is not in the manifest is refused', async () => {
-  const { verifiedPath } = await modelsWithHome(fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-models-')))
+  const { verifiedPath } = await modelsWithHome(home().home)
   await assert.rejects(verifiedPath('evil.gguf', noDownload), /not a model Jarvis knows/)
+  await assert.rejects(verifiedPath('__proto__', noDownload), /not a model Jarvis knows/)
   const f = path.join(os.tmpdir(), `jarvis-unknown-${process.pid}.gguf`); fs.writeFileSync(f, 'x')
   await assert.rejects(verifiedPath(f, noDownload), /not a model Jarvis knows/)
 })
-test('a real file already downloaded passes and is returned as a local path', { skip: !fs.readdirSync(path.join(REAL_HOME, '.qvac', 'models')).some((f) => f.endsWith('_transcribepsy-250m-eu-sub.gguf')) }, async () => {
-  const { verifiedPath } = await modelsWithHome(REAL_HOME)
-  const p = await verifiedPath('transcribepsy-250m-eu-sub.gguf', noDownload)
-  assert.ok(p.startsWith(path.join(REAL_HOME, '.qvac', 'models')) && fs.existsSync(p))
+// A real downloaded file, hard-linked into a temporary home: the check runs on the real bytes and
+// can never delete the real file.
+const REAL_CACHE = path.join(REAL_HOME, '.qvac', 'models')
+const real = fs.existsSync(REAL_CACHE) ? fs.readdirSync(REAL_CACHE).find((f) => f.endsWith(`_${NAME}`) && fs.statSync(path.join(REAL_CACHE, f)).size === MODELS[NAME].size) : null
+test('a real file already downloaded passes and is returned as a local path', { skip: !real }, async () => {
+  const { home: h, cache } = home()
+  const link = path.join(cache, CACHE_NAMES[NAME][1])
+  try { fs.linkSync(path.join(REAL_CACHE, real), link) } catch { return }
+  const { verifiedPath } = await modelsWithHome(h)
+  assert.equal(await verifiedPath(NAME, noDownload), link)
 })

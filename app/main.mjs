@@ -42,6 +42,8 @@ globalThis.__jarvisApp = {
   clearLog: () => { try { fs.truncateSync(path.join(LOG_DIR, 'jarvis.log'), 0) } catch {} }
 }
 
+// Our page only: the exact origin, not a prefix (http://127.0.0.1:31120 or 127.0.0.1:3112@host would pass one).
+const fromUs = (u) => { try { return new URL(u).origin === ORIGIN } catch { return false } }
 let win = null
 let quitting = false
 let server = null
@@ -54,15 +56,15 @@ function createWindow (url) {
   })
   win.once('ready-to-show', () => win.show())
   win.webContents.setWindowOpenHandler(({ url: u }) => { if (u.startsWith('https://')) shell.openExternal(u); return { action: 'deny' } })
-  win.webContents.on('will-navigate', (e, u) => { if (!u.startsWith(ORIGIN)) e.preventDefault() })
+  win.webContents.on('will-navigate', (e, u) => { if (!fromUs(u)) e.preventDefault() })
   win.on('closed', () => { win = null })
-  win.loadURL(url)
+  // The URL carries the launch token: a failed load must not print it into jarvis.log.
+  win.loadURL(url).catch(() => console.error('window load failed'))
 }
 
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus() } })
 
 app.whenReady().then(async () => {
-  const fromUs = (u) => typeof u === 'string' && u.startsWith(ORIGIN)
   const allowed = new Set(['media', 'geolocation'])
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => callback(allowed.has(permission) && fromUs(details.requestingUrl)))
   session.defaultSession.setPermissionCheckHandler((_wc, permission, origin) => allowed.has(permission) && fromUs(origin))

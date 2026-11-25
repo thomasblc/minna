@@ -59,7 +59,8 @@ const THINK = Number(arg('think', 256))
 const THINK_AFTER = Platform.OS === 'android' ? Number(arg('think-after', 96)) : null
 // Android tests: --llm=cpu or --llm=gpu pins where BotPsy runs (kept for the next launches).
 // Extra llama.cpp keys after commas: --llm=cpu,threads=4,poll=50
-// Speed tests: --brain=<file> picks another published BotPsy GGUF (kept), --brain=default goes back.
+// Speed tests: --brain=<file> picks another published BotPsy GGUF listed in core/model-manifest.mjs
+// (kept; a file not listed falls back to the default), --brain=default goes back.
 if (arg('brain', '')) setState('brain.file', /^botpsy-0\.8b-[a-z0-9_-]+\.gguf$/.test(arg('brain')) ? arg('brain') : null)
 // Speed tests: --brain-local=<file> loads BotPsy from <app files>/brain/<file> (pushed by adb, e.g. a
 // Q4_0 made from the published bf16); --brain-local=off goes back to the download.
