@@ -37,7 +37,9 @@ globalThis.__jarvisApp = {
   canControlApps: (ask = false) => process.platform === 'darwin' && systemPreferences.isTrustedAccessibilityClient(!!ask),
   // Secrets (the email app password) are encrypted with a key kept in the macOS Keychain.
   encrypt: (text) => safeStorage.encryptString(String(text)).toString('base64'),
-  decrypt: (b64) => safeStorage.decryptString(Buffer.from(String(b64), 'base64'))
+  decrypt: (b64) => safeStorage.decryptString(Buffer.from(String(b64), 'base64')),
+  // Clear chat empties the log file too (the stream appends, so it carries on from the start).
+  clearLog: () => { try { fs.truncateSync(path.join(LOG_DIR, 'jarvis.log'), 0) } catch {} }
 }
 
 let win = null

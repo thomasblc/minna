@@ -148,6 +148,10 @@ class JarvisNativeModule : Module() {
         File(context.filesDir, "jarvis.log").appendText("${Instant.now()} $line\n")
       } catch (_: Exception) {}
     }
+    // Deletes jarvis.log and jarvis.log.1 (the content written while the debug switch was on).
+    Function("clearLog") {
+      for (n in listOf("jarvis.log", "jarvis.log.1")) try { File(context.filesDir, n).delete() } catch (_: Exception) {}
+    }
 
     // footprintMB: the app's proportional set size (what the low-memory killer weighs).
     // availableMB: what the system still has before it starts killing apps (availMem - threshold).

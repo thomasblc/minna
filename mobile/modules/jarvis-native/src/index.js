@@ -5,6 +5,7 @@ const Native = requireNativeModule('JarvisNative')
 export const memory = () => Native.memory()
 export const launchArgs = () => Native.launchArgs()
 export const log = (line) => Native.log(String(line))
+export const clearLog = () => { try { Native.clearLog?.() } catch {} }
 
 // Persisted JSON values (UserDefaults).
 export function getState (key, fallback = null) {

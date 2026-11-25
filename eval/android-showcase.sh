@@ -1,4 +1,6 @@
 #!/bin/bash
+# Reads what was heard and replied from jarvis.log: needs the debug log on (a signed launch with
+# --debug-log=on, 24 hours). Without it the log carries only events and timings.
 # The showcase run: every Android feature once, filmed for a <= 90 s cut (eval/android-showcase-cut.py).
 # Same driver as android-protocol.sh. Calendar and contacts in test mode only (--pim=test: the local
 # "Jarvis Test" calendar, "Jarvis Test ..." contacts kept on the phone); sends go to Thomas only.

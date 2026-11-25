@@ -26,6 +26,7 @@ import { secureScreen, vaultStatus, vaultStore, vaultOpen, vaultDrop, memory, la
 import { Directory, Paths } from 'expo-file-system'
 import { FEATURES, PROFILE, load, unload, use, prepare, setStandby, onDemand, onChange, getStatus, modelId, setEnabled, enabled, recoverFromCrash } from './features'
 import { walletBalances, createPhoneToolbox, locateQuietly, forgetContacts } from './toolbox'
+import { debugLogSwitch, contentOn, hide } from './logcontent'
 import * as bare from 'jarvis-bare'
 import * as SecureStore from 'expo-secure-store'
 import { File } from 'expo-file-system'
@@ -49,6 +50,7 @@ try {
   })
 } catch {}
 const arg = (name, d) => { const a = args.find((x) => x.startsWith(`--${name}=`)); return a ? a.slice(name.length + 3) : d }
+debugLogSwitch(arg('debug-log', undefined))
 // Thinking cap per step: a phone makes about 44 tokens a second (iPhone 13). 128 on Android (CPU,
 // about 11 tokens a second) cut a route from 27.6 to 18.1 s but picked upcoming_birthdays for "move my
 // 12:30" and "is Marc free" in the showcase (Seeker 2026-11-18): 256 everywhere. --think=N overrides.
@@ -489,7 +491,7 @@ export default function App () {
         await confirm(waiting.action, kind === 'yes')
       }
       if (reply) add({ k: 'jarvis', text: reply, cards: [], tools: [] })
-      log(`FAST ${kind}${reply ? ` -> ${JSON.stringify(reply)}` : ''}`)
+      log(`FAST ${kind}${reply ? ` -> ${hide(JSON.stringify(reply))}` : ''}`)
       if (reply) speak(reply).catch(() => {})
       return { reply, calls: [], ms: 0, primeMs: 0, fast: kind }
     }
@@ -507,7 +509,7 @@ export default function App () {
     const turn = () => runTurn({
         sdk, modelId: brain, toolbox, text, history: (FOLLOW_UP.test(text) || /\?\s*$/.test(history.current.at(-1)?.content || '')) ? history.current.slice(-6) : [], ctx: ctx.current,
         emit: (e) => {
-          if (e.t === 'tool') { const hide = PRIVATE.has(e.name) || e.tier === 'act'; log(`TRACE tool ${e.name} ${Math.round(e.ms || 0)} ms ${hide ? `(${Object.keys(e.args || {}).join(', ')})` : JSON.stringify(e.args || {}).slice(0, 120)} -> ${PRIVATE.has(e.name) ? `(${String(e.text || '').length} chars)` : String(e.text || '').slice(0, 160)}`); patchLast((x) => ({ ...x, tools: [...x.tools, e.name] })) }
+          if (e.t === 'tool') { const quiet = PRIVATE.has(e.name) || e.tier === 'act' || !contentOn(); log(`TRACE tool ${e.name} ${Math.round(e.ms || 0)} ms ${quiet ? `(${Object.keys(e.args || {}).join(', ')})` : JSON.stringify(e.args || {}).slice(0, 120)} -> ${quiet ? `(${String(e.text || '').length} chars)` : String(e.text || '').slice(0, 160)}`); patchLast((x) => ({ ...x, tools: [...x.tools, e.name] })) }
           if (e.t === 'cards') patchLast((x) => ({ ...x, cards: [...x.cards, ...e.cards] }))
         },
         // Over an email or a conversation already shown as cards, the streamed text is not shown:
@@ -530,7 +532,7 @@ export default function App () {
     history.current.push({ role: 'user', content: text }, { role: 'assistant', content: r.reply })
     setPhoto(null); ctx.current.photo = null; ctx.current.photoUri = null
     setBusy(false)
-    const said = r.pending ? `waits for yes: ${r.pending.app || 'sms'} to ${r.pending.app === 'wallet' ? 'an address' : r.pending.to}` : (r.calls || []).some((c) => PRIVATE.has(c.name)) ? `(${String(r.reply).length} chars)` : JSON.stringify(String(r.reply).slice(0, 160))
+    const said = r.pending ? `waits for yes: ${r.pending.app || 'sms'}${contentOn() ? ` to ${r.pending.app === 'wallet' ? 'an address' : r.pending.to}` : ''}` : (r.calls || []).some((c) => PRIVATE.has(c.name)) ? `(${String(r.reply).length} chars)` : hide(JSON.stringify(String(r.reply).slice(0, 160)))
     log(`TURN ${ms} ms, tools ${(r.calls || []).map((c) => c.name).join(',') || 'none'} -> ${said}`)
     if (!quiet) speak(r.pending ? r.pending.summary : r.reply).catch(() => {})
     return { ...r, ms, primeMs: tp }
@@ -805,7 +807,7 @@ export default function App () {
       else if (Platform.OS === 'android' && ms >= 400) text = String(await sdk.transcribe({ modelId: id, audioChunk: decodeURIComponent(uri.replace(/^file:\/\//, '')) }).catch((e) => { log(`HEARD error ${e?.message || e}`); return '' })).trim()
     }
     if (onDemand('ears')) await unload('ears')
-    log(`HEARD ${(ms / 1000).toFixed(1)} s -> ${JSON.stringify(text)}`)
+    log(`HEARD ${(ms / 1000).toFixed(1)} s -> ${contentOn() ? JSON.stringify(text) : text ? `(${text.split(/\s+/).length} words)` : '""'}`)
     if (text) ask(text, { spoken: true })
   }
 
@@ -863,7 +865,7 @@ export default function App () {
       }
       for (const q of ["What's the weather like here today?", "What's Thomas Blanc's phone number?", 'What is on tomorrow?', 'How long would it take me to walk to the nearest pharmacy?']) {
         const r = await ask(q, { quiet: true })
-        log(`BENCH turn ${JSON.stringify({ q, ms: r?.ms, tools: (r?.calls || []).map((c) => c.name) })}`)
+        log(`BENCH turn ${JSON.stringify({ q: hide(q), ms: r?.ms, tools: (r?.calls || []).map((c) => c.name) })}`)
       }
       log(`BENCH memory ${m()}`)
       log('PROBE done')

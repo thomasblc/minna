@@ -74,10 +74,24 @@ const mem = { history: [], prevTools: [], pending: null, photo: null, location: 
 try { const l = JSON.parse(fs.readFileSync(LOCATION_FILE, 'utf8')); if (Number.isFinite(l.lat) && Number.isFinite(l.lon)) { mem.location = { lat: l.lat, lon: l.lon }; mem.locationAt = l.at || 0 } } catch {}
 const audit = []
 const AUDIT_FILE = path.join(OUT, 'audit.jsonl')
+// On disk, audit.jsonl keeps what happened (event, tool names, timings, errors), never what was
+// said, replies, names, message bodies or wallet data. JARVIS_LOG_CONTENT=1 (debug, off by default)
+// writes everything. The on-screen activity lives in memory only and still shows the words.
+// Same rule as the phone (mobile/src/logcontent.js).
+const LOG_CONTENT = process.env.JARVIS_LOG_CONTENT === '1'
+const DISK_KEYS = new Set(['at', 'kind', 'tool', 'tools', 'tier', 'ms', 'tokens', 'error', 'simulated'])
+const forDisk = (e) => LOG_CONTENT ? e : Object.fromEntries(Object.entries(e).filter(([k]) => DISK_KEYS.has(k)))
+// A file written before this rule (or in debug) loses its content at the next normal start.
+if (!LOG_CONTENT && fs.existsSync(AUDIT_FILE)) {
+  try {
+    const lines = fs.readFileSync(AUDIT_FILE, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.stringify(forDisk(JSON.parse(l))) } catch { return null } }).filter(Boolean)
+    fs.writeFileSync(AUDIT_FILE, lines.length ? lines.join('\n') + '\n' : '', { mode: 0o600 })
+  } catch {}
+}
 function log (entry) {
   const e = { at: new Date().toISOString(), ...entry }
   audit.push(e); if (audit.length > 200) audit.shift()
-  fs.appendFile(AUDIT_FILE, JSON.stringify(e) + '\n', () => {})
+  fs.appendFile(AUDIT_FILE, JSON.stringify(forDisk(e)) + '\n', { mode: 0o600 }, () => {})
 }
 
 // Friends' agents (peer to peer). This Jarvis answers a friend's typed questions by code: when you
@@ -430,7 +444,7 @@ async function handle (req, res) {
       }
       if (url.pathname === '/api/friends/invite' && !req.phone) return send(res, 200, { code: await friends.invite() })
       if (url.pathname === '/api/friends/accept' && !req.phone) return send(res, 200, { friend: await friends.accept(body.code) })
-      // Clear chat also clears the on-screen activity; audit.jsonl on disk keeps the full record.
+      // Clear chat also clears the on-screen activity and the logs on disk (audit.jsonl, jarvis.log).
       // "Allow location": ask the Mac's Location Services (macOS shows its prompt the first time).
       if (url.pathname === '/api/locate') {
         if (req.phone) return send(res, 403, { error: 'From the Mac only' })
@@ -456,7 +470,12 @@ async function handle (req, res) {
         try { const st = await mail.connect(body.address, body.password); log({ kind: 'settings', what: `email connected: ${st.address}` }); return send(res, 200, state(req)) } catch (e) { throw new UserError(e.code === 'AUTH' ? 'That app password was not accepted. Copy it again.' : e.message) }
       }
       if (url.pathname === '/api/mail/disconnect') { mail.disconnect(); log({ kind: 'settings', what: 'email disconnected' }); return send(res, 200, state(req)) }
-      if (url.pathname === '/api/forget') { mem.history = []; mem.prevTools = []; mem.pending = null; audit.length = 0; return send(res, 200, state(req)) }
+      if (url.pathname === '/api/forget') {
+        mem.history = []; mem.prevTools = []; mem.pending = null; audit.length = 0
+        try { fs.writeFileSync(AUDIT_FILE, '', { mode: 0o600 }) } catch {}
+        globalThis.__jarvisApp?.clearLog?.()
+        return send(res, 200, state(req))
+      }
       // Straight to the right pane of System Settings, pre-scrolled (as QVAC Dictate does). Own keys only.
       if ((url.pathname === '/api/open-settings' || url.pathname === '/api/relaunch') && req.phone) return send(res, 403, { error: 'From the Mac only' })
       if (url.pathname === '/api/open-settings') {
