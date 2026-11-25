@@ -148,6 +148,18 @@ class JarvisNativeModule : Module() {
         File(context.filesDir, "jarvis.log").appendText("${Instant.now()} $line\n")
       } catch (_: Exception) {}
     }
+    // SHA-256 of a file in hex, for the model check before every load (core/model-manifest.mjs).
+    // Null when the file cannot be read.
+    AsyncFunction("fileSha256") { path: String ->
+      try {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        java.io.FileInputStream(path).use { inp ->
+          val buf = ByteArray(4 shl 20)
+          while (true) { val n = inp.read(buf); if (n < 0) break; md.update(buf, 0, n) }
+        }
+        md.digest().joinToString("") { "%02x".format(it) }
+      } catch (_: Exception) { null }
+    }
     // Deletes jarvis.log and jarvis.log.1 (the content written while the debug switch was on).
     Function("clearLog") {
       for (n in listOf("jarvis.log", "jarvis.log.1")) try { File(context.filesDir, n).delete() } catch (_: Exception) {}

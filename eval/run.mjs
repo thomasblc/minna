@@ -21,7 +21,7 @@ const only = argv.includes('--only') ? argv[argv.indexOf('--only') + 1].split(',
 // --router llm (default: the writer model picks the tools) or keywords (the old word list)
 // --phone: what fits a 4 GB phone. BotPsy alone (4-bit), every tool shown, no writer, no LLM router.
 const phone = argv.includes('--phone')
-if (phone && !process.env.JARVIS_BRAIN) BRAIN.src = 'https://huggingface.co/qvac/BotPsy-0.8B-GGUFs/resolve/main/botpsy-0.8b-q4_k_m-imat.gguf'
+if (phone && !process.env.JARVIS_BRAIN) BRAIN.file = 'botpsy-0.8b-q4_k_m-imat.gguf'
 // --think <n>: cap BotPsy's thinking at n tokens per step (a phone makes ~44 tokens/s)
 // --cache: prime the system prompt and tools once (what the phone does), JARVIS_PREFIX_CACHE=1 needed
 const useCache = argv.includes('--cache')
