@@ -1,0 +1,60 @@
+#!/bin/bash
+# The Android speed bench: BotPsy under several engine settings, one app launch each, same work each
+# time (App.js --bench=llm: pure decoding twice, then four fixed requests with no history).
+# Reads only; nothing is sent. Writes one log per setting and a summary (llm-bench-report.py).
+#
+#   bash eval/android-llm-bench.sh                 # every setting below
+#   ONLY="base q40" bash eval/android-llm-bench.sh # some of them
+#
+# A Q4_0 BotPsy for the "q40*" settings: llama-quantize botpsy-0.8b-bf16.gguf botpsy-0.8b-q4_0.gguf Q4_0
+# then adb push it to /sdcard/Android/data/com.thomasblc.jarvis/files/brain/.
+set -u
+export PATH="$HOME/Library/Android/sdk/platform-tools:$PATH"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="${OUT:-$ROOT/eval/results/llm-bench-$(date +%Y%m%d-%H%M%S)}"
+mkdir -p "$OUT"
+PKG=com.thomasblc.jarvis
+SENDER=$PKG/expo.modules.jarvisnative.JarvisSender
+# name | launch arguments (each setting is pinned with --llm, so threads is always given)
+SETTINGS=(
+  "base|--llm=cpu,threads=4 --brain-local=off"
+  "t4-tb8|--llm=cpu,threads=4,threads-batch=8 --brain-local=off"
+  "t4-fa|--llm=cpu,threads=4,flash-attn=on --brain-local=off"
+  "t4-kvq8|--llm=cpu,threads=4,flash-attn=on,cache-type-k=q8_0,cache-type-v=q8_0 --brain-local=off"
+  "t4-mask|--llm=cpu,threads=4,cpu-mask=f0 --brain-local=off"
+  "t4-ub512|--llm=cpu,threads=4,ubatch-size=512 --brain-local=off"
+  "q40|--llm=cpu,threads=4 --brain-local=botpsy-0.8b-q4_0.gguf"
+  "q40-tb8|--llm=cpu,threads=4,threads-batch=8 --brain-local=botpsy-0.8b-q4_0.gguf"
+  "t3|--llm=cpu,threads=3 --brain-local=off"
+  "t6|--llm=cpu,threads=6 --brain-local=off"
+)
+ONLY="${ONLY:-}"
+TOK=$(adb shell cat /sdcard/Android/data/$PKG/files/probe-token | tr -d '\r')
+for s in "${SETTINGS[@]}"; do
+  name=${s%%|*}; a=${s#*|}
+  [ -n "$ONLY" ] && [[ " $ONLY " != *" $name "* ]] && continue
+  echo "== $name: $a"
+  adb shell am force-stop $PKG
+  # A force-stop turns the WhatsApp sender off: back on, added to what is there.
+  cur=$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')
+  case ":$cur:" in *":$SENDER:"*) ;; *) adb shell settings put secure enabled_accessibility_services "$( [ -z "$cur" ] || [ "$cur" = null ] && echo "$SENDER" || echo "$cur:$SENDER")" ;; esac
+  adb logcat -c
+  adb logcat -s Jarvis:I > "$OUT/$name.log" 2>&1 &
+  LC=$!
+  sleep 1
+  adb shell am start -n $PKG/.MainActivity --es args "'--probe --bench=llm --pim=test --token=$TOK $a'" > /dev/null
+  # A setting whose bench has not started 4 minutes after launch is skipped (it hung once).
+  for i in $(seq 1 200); do
+    sleep 3; grep -q "PROBE done" "$OUT/$name.log" && break
+    [ "$i" -ge 80 ] && ! grep -q "BENCH config" "$OUT/$name.log" && { echo "   (bench did not start: skipped)"; break; }
+  done
+  grep -q "PROBE done" "$OUT/$name.log" || echo "   (no PROBE done after 10 min)"
+  kill $LC 2>/dev/null
+  grep -E "BENCH turn" "$OUT/$name.log" | sed 's/.*BENCH turn /   /' | cut -c1-140
+done
+# Back to the app's own setting.
+adb shell am force-stop $PKG
+cur=$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')
+case ":$cur:" in *":$SENDER:"*) ;; *) adb shell settings put secure enabled_accessibility_services "$( [ -z "$cur" ] || [ "$cur" = null ] && echo "$SENDER" || echo "$cur:$SENDER")" ;; esac
+adb shell am start -n $PKG/.MainActivity --es args "'--llm=auto --brain-local=off --token=$TOK'" > /dev/null
+python3 "$(dirname "$0")/llm-bench-report.py" "$OUT"

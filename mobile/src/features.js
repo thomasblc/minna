@@ -32,7 +32,7 @@ export const FEATURES = {
     needMB: 450,
     load: () => sdk.loadModel({
       // getState('brain.file'): another published BotPsy file, for speed tests (--brain=<file>).
-      modelSrc: `https://huggingface.co/qvac/BotPsy-0.8B-GGUFs/resolve/main/${getState('brain.file') || 'botpsy-0.8b-q4_k_m-imat.gguf'}`,
+      modelSrc: getState('brain.local') ? `${externalDir()}/brain/${getState('brain.local')}` : `https://huggingface.co/qvac/BotPsy-0.8B-GGUFs/resolve/main/${getState('brain.file') || 'botpsy-0.8b-q4_k_m-imat.gguf'}`,
       modelType: 'llm',
       // Every layer on the GPU: measured 44 tok/s on an iPhone 13, against 22 with the default placement.
       modelConfig: { ctx_size: 8192, tools: true, ...llmPlace(), cache_share_across_keys: true },

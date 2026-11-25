@@ -223,7 +223,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
   // was primed: the time is to the hour and the prompt is the one for this language.
   const seed = !allTools && ctx.cache ? ctx.cache.ready?.[cacheId(ctx, lang, now)] : null
   const messages = [
-    { role: 'system', content: systemPrompt({ now: ctx.cache ? hourOf(now) : now, place: promptPlace(ctx), me: ctx.me || null, tools: allTools ? null : names, lang }) },
+    { role: 'system', content: systemPrompt({ now: ctx.cache ? hourOf(now) : now, place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, tools: allTools ? null : names, lang }) },
     ...history.slice(-6),
     { role: 'user', content: text }
   ]
@@ -344,7 +344,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
       if (ctx.stopped?.() || e instanceof sdk.InferenceCancelledError) return { reply: '', stopped: true, calls, toolsShown: names, ms: performance.now() - t0, steps: step, tokens }
       throw e
     }
-    ctx.trace?.(`step ${step + 1}: final after ${Math.round(performance.now() - tEnd)} ms`)
+    ctx.trace?.(`step ${step + 1}: final after ${Math.round(performance.now() - tEnd)} ms${final?.stats ? ` stats ${JSON.stringify(final.stats)}` : ''}`)
     tokens += final?.stats?.generatedTokens || 0
     const toolCalls = final?.toolCalls || []
     // An answer with no tool that is not grounded: it promises to look something up without doing
@@ -504,7 +504,7 @@ const hourOf = (d) => { const h = new Date(d); h.setMinutes(0, 0, 0); return h }
 const promptPlace = (ctx) => (ctx.promptPlace !== undefined ? ctx.promptPlace : ctx.place) || null
 function cacheId (ctx, lang, now) {
   const names = ctx.tools || []
-  const text = systemPrompt({ now: hourOf(now), place: promptPlace(ctx), me: ctx.me || null, tools: names.length ? names : null, lang }) + names.join(',')
+  const text = systemPrompt({ now: hourOf(now), place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, tools: names.length ? names : null, lang }) + names.join(',')
   let h = 2166136261
   for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0 }
   return `${lang}-${h.toString(36)}`
@@ -529,15 +529,18 @@ async function primeNow ({ sdk, modelId, ctx, lang, now, id }) {
   const key = `jarvis-prefix-${id}`
   const run = sdk.completion({
     modelId,
-    history: [{ role: 'system', content: systemPrompt({ now: hourOf(now), place: promptPlace(ctx), me: ctx.me || null, tools: names, lang }) }],
+    history: [{ role: 'system', content: systemPrompt({ now: hourOf(now), place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, tools: names, lang }) }],
     stream: true,
     tools: defsFor(names),
     toolDialect: ctx.dialect || 'qwen35',
     prefill: true,
     kvCache: key
   })
+  const t0 = Date.now()
   for await (const _ of run.events) {} // eslint-disable-line no-unused-vars
-  await run.final
+  const f = await run.final
+  // The engine's own numbers (tokens read, speed): the speed bench reads them from the log.
+  ctx.trace?.(`prime ${lang} ${Date.now() - t0} ms${f?.stats ? ` stats ${JSON.stringify(f.stats)}` : ''}`)
   // One primed prefix per language: the previous one is deleted (a phone has little disk).
   for (const [k, v] of Object.entries(ready)) if (k.startsWith(`${lang}-`) && v !== key) { delete ready[k]; sdk.deleteCache?.({ kvCacheKey: v }).catch(() => {}) }
   ready[id] = key

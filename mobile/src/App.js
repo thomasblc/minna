@@ -18,7 +18,7 @@ import { buildIcs, newUid, inviteText } from '../../core/invite.mjs'
 import { eventLine, busySlots } from '../../core/calendar.mjs'
 import { spanText } from '../../core/when.mjs'
 import { lookup as mailLookup } from '../../core/mail/account.mjs' // pure JS: presets + Thunderbird's database
-import { memory, launchArgs, log, getState, setState, sendSms, takeAssist, onAssist, insets, externalDir, sendWhatsApp, senderReady, openSenderSettings, notificationAccess, openNotificationAccess, testCalendar, calendars, calCreate, calEvent, calUpdate, calCancel, calEvents, contactSave, contactRead, contactDelete, calAccess } from 'jarvis-native'
+import { vaultStatus, vaultStore, vaultOpen, vaultDrop, memory, launchArgs, log, getState, setState, sendSms, takeAssist, onAssist, insets, externalDir, sendWhatsApp, senderReady, openSenderSettings, notificationAccess, openNotificationAccess, testCalendar, calendars, calCreate, calEvent, calUpdate, calCancel, calEvents, contactSave, contactRead, contactDelete, calAccess } from 'jarvis-native'
 import { Directory, Paths } from 'expo-file-system'
 import { FEATURES, PROFILE, load, unload, use, prepare, setStandby, onDemand, onChange, getStatus, modelId, setEnabled, enabled, recoverFromCrash } from './features'
 import { createPhoneToolbox, locateQuietly, forgetContacts } from './toolbox'
@@ -50,13 +50,20 @@ const THINK_AFTER = Platform.OS === 'android' ? Number(arg('think-after', 96)) :
 // Extra llama.cpp keys after commas: --llm=cpu,threads=4,poll=50
 // Speed tests: --brain=<file> picks another published BotPsy GGUF (kept), --brain=default goes back.
 if (arg('brain', '')) setState('brain.file', /^botpsy-0\.8b-[a-z0-9_-]+\.gguf$/.test(arg('brain')) ? arg('brain') : null)
+// Speed tests: --brain-local=<file> loads BotPsy from <app files>/brain/<file> (pushed by adb, e.g. a
+// Q4_0 made from the published bf16); --brain-local=off goes back to the download.
+if (arg('brain-local', '')) setState('brain.local', /^[a-z0-9_.-]+\.gguf$/i.test(arg('brain-local')) ? arg('brain-local') : null)
 // --writer=on|off: after a plain look-up, BotPsy writes the answer with no thinking (kept).
 if (arg('writer', '')) setState('phone.writer', arg('writer') === 'on')
 if (arg('llm', '') === 'auto') setState('llm.place', null)
 else if (arg('llm', '')) {
   const [where, ...kv] = arg('llm').split(',')
   // Only numeric placement keys: this value is spread into every model's config.
-  const extra = Object.fromEntries(kv.map((x) => x.split('=')).filter(([k, v]) => ['gpu_layers', 'threads', 'poll'].includes(k) && v !== '' && !isNaN(+v)).map(([k, v]) => [k, +v]))
+  // Speed tests may also set the CPU keys the SDK accepts: threads-batch, ubatch-size, batch-size,
+  // flash-attn (on/off/auto), cache-type-k/v (f16, q8_0, q4_0), cpu-mask (hex).
+  const NUM = ['gpu_layers', 'threads', 'poll', 'threads-batch', 'ubatch-size', 'batch-size']
+  const STR = { 'flash-attn': /^(on|off|auto)$/, 'cache-type-k': /^(f16|q8_0|q4_0)$/, 'cache-type-v': /^(f16|q8_0|q4_0)$/, 'cpu-mask': /^(0x)?[0-9a-f]{1,4}$/i }
+  const extra = Object.fromEntries(kv.map((x) => x.split('=')).filter(([k, v]) => v !== undefined && v !== '' && ((NUM.includes(k) && !isNaN(+v)) || STR[k]?.test(v))).map(([k, v]) => [k, NUM.includes(k) ? +v : v]))
   setState('llm.place', { ...(where === 'cpu' ? { device: 'cpu', gpu_layers: 0 } : { device: 'gpu', gpu_layers: 99 }), ...extra })
 }
 
@@ -221,7 +228,12 @@ const toolbox = createPhoneToolbox({ mail: mailBox, friends: friendsBox })
 // Tools a request may use now: no email tools until an account is connected (BotPsy would try them).
 // Tools whose results are other people's data (messages, contacts, the screen): logged as a length only.
 const PRIVATE = new Set(['read_messages', 'read_emails', 'find_contact', 'upcoming_birthdays', 'look_at_screen', 'look_at_photo', 'get_location', 'read_calendar', 'save_contact', 'create_event', 'change_event'])
-const toolsNow = () => toolbox.names.filter((n) => (mailBox.connected() || !['read_emails', 'send_email'].includes(n)) && (getState('friends.count', 0) > 0 || n !== 'ask_friend_availability'))
+// A request that stands on its own goes to the model with no history: with the last answers in view,
+// BotPsy copied them ("16 minutes away") instead of calling the tool (5 of 20 requests on the iPhone,
+// 2026-11-18), and every past message is read again before the answer (seconds on a phone CPU).
+// Anything that points back keeps the conversation: a pronoun, "there", "and tomorrow?", "same".
+const FOLLOW_UP = /\b(it|its|that|this|those|these|there|then|him|her|his|them|they|he|she|one|same|again|also|too|instead|else|more|other|another|previous|last|before|what about|how about|and|or|yes|no|ok|okay)\b|^\W*\w+\W*$|\b(le|la|les|lui|leur|elle|il|ils|elles|ça|ca|cela|là|la-bas|là-bas|y|en|aussi|pareil|encore|autre|et|ou|oui|non|plutôt|precedent|précédent|dernier)\b/i
+const toolsNow = () => toolbox.names.filter((n) => (mailBox.connected() || !['read_emails', 'send_email'].includes(n)) && (getState('friends.count', 0) > 0 || n !== 'ask_friend_availability') && (getState('wallet.address') || !['wallet_balance', 'send_crypto'].includes(n)))
 const crashed = recoverFromCrash()
 
 export default function App () {
@@ -240,12 +252,13 @@ export default function App () {
   const [bars, setBars] = useState({ paddingTop: 0, paddingBottom: 0 })
   useEffect(() => { if (Platform.OS !== 'android') return; let tries = 0; const read = () => { const i = insets(); if (i.top || i.bottom) setBars({ paddingTop: i.top, paddingBottom: i.bottom }); else if (++tries < 30) setTimeout(read, 100) }; read() }, [])
   const [mailConf, setMailConf] = useState(mailBox.conf)
+  const [wallet, setWallet] = useState({ address: getState('wallet.address'), busy: false, error: null, confirmDrop: false })
   const [friendList, setFriendList] = useState([])
   const [friendCode, setFriendCode] = useState(null) // { mine?, input?, busy, error }
   async function refreshFriends () {
     try {
       const l = await friendsBox.list()
-      setFriendList(l.friends); setState('friends.count', l.friends.length); ctx.current.tools = toolsNow()
+      setFriendList(l.friends); setState('friends.count', l.friends.length); setState('friends.names', l.friends.map((f) => f.name).filter(Boolean)); ctx.current.tools = toolsNow(); ctx.current.friends = getState('friends.names', [])
       for (const n of l.notes) add({ k: 'note', text: `${n.from}'s Jarvis: ${n.text}` })
     } catch {}
   }
@@ -311,7 +324,7 @@ export default function App () {
   const history = useRef([])
   // The send waiting for a yes (the card's buttons, or "yes, send it" said or typed, as on the Mac).
   const pendingRef = useRef(null)
-  const ctx = useRef({ router: 'all', tools: toolsNow(), me: mailBox.conf?.address || null, write: null, answer: getState('phone.writer', false) ? phoneAnswer : null, thinkBudget: THINK, thinkAfter: THINK_AFTER, dialect: 'qwen35', cache: { ready: {} }, trace: (line) => log(`TRACE ${line}`) })
+  const ctx = useRef({ router: 'all', tools: toolsNow(), me: mailBox.conf?.address || null, write: null, answer: getState('phone.writer', false) ? phoneAnswer : null, thinkBudget: THINK, thinkAfter: THINK_AFTER, friends: getState('friends.names', []), dialect: 'qwen35', cache: { ready: {} }, trace: (line) => log(`TRACE ${line}`) })
   const voiceLang = useRef('en')
   const recorder = useAudioRecorder(RECORDING)
   const scroller = useRef(null)
@@ -466,7 +479,7 @@ export default function App () {
     const tp = Date.now() - t0
     let r
     const turn = () => runTurn({
-        sdk, modelId: brain, toolbox, text, history: history.current.slice(-6), ctx: ctx.current,
+        sdk, modelId: brain, toolbox, text, history: FOLLOW_UP.test(text) ? history.current.slice(-6) : [], ctx: ctx.current,
         emit: (e) => {
           if (e.t === 'tool') { const hide = PRIVATE.has(e.name) || e.tier === 'act'; log(`TRACE tool ${e.name} ${Math.round(e.ms || 0)} ms ${hide ? `(${Object.keys(e.args || {}).join(', ')})` : JSON.stringify(e.args || {}).slice(0, 120)} -> ${PRIVATE.has(e.name) ? `(${String(e.text || '').length} chars)` : String(e.text || '').slice(0, 160)}`); patchLast((x) => ({ ...x, tools: [...x.tools, e.name] })) }
           if (e.t === 'cards') patchLast((x) => ({ ...x, cards: [...x.cards, ...e.cards] }))
@@ -596,7 +609,52 @@ export default function App () {
     return ok ? 'sent' : 'failed'
   }
 
+  // The wallet: the recovery phrase leaves the vault only after the user's fingerprint, face or screen
+  // lock, for this one send; the worker signs and wipes it. Test network only.
+  async function deliverPayment (a) {
+    const v = await vaultOpen(`Send ${a.amount} test ETH`, `To ${a.to.slice(0, 6)}…${a.to.slice(-4)} on the ${a.net}, network fee about ${a.fee} ETH`)
+    if (!v?.secret) {
+      log(`WALLET not sent: ${v?.error === 'cancelled' ? 'cancelled' : 'vault error'}`)
+      add({ k: 'note', text: v?.error === 'cancelled' ? 'Not sent: you cancelled.' : `Not sent: ${v?.error || 'the wallet did not open'}.` })
+      return v?.error === 'cancelled' ? 'cancelled' : 'failed'
+    }
+    try {
+      await startBare()
+      const r = await bare.walletSend(v.secret, a.to, a.wei)
+      log(`WALLET sent ${a.amount} ETH, tx ${r.hash}`)
+      add({ k: 'note', text: `Sent ${a.amount} test ETH to ${a.to.slice(0, 6)}…${a.to.slice(-4)}. Transaction ${String(r.hash).slice(0, 10)}…`, url: `https://sepolia.etherscan.io/tx/${r.hash}` })
+      return 'sent'
+    } catch (e) {
+      log(`WALLET send failed: ${e?.message || e}`)
+      add({ k: 'note', text: `Not sent: ${e?.message || e}` })
+      return 'failed'
+    }
+  }
+
+  async function walletSetup () {
+    const st = vaultStatus()
+    if (st.auth !== 'ok') { setWallet((w) => ({ ...w, error: st.auth })); return }
+    setWallet((w) => ({ ...w, busy: true, error: null }))
+    try {
+      await startBare()
+      const r = await bare.walletCreate()
+      const k = await vaultStore(r.seed, 'Create your Jarvis wallet', 'Your fingerprint, face or screen lock will open it for each payment')
+      if (!k?.ok) { setWallet((w) => ({ ...w, busy: false, error: k?.error === 'cancelled' ? 'Cancelled: no wallet was made.' : k?.error })); return }
+      setState('wallet.address', r.address)
+      log('WALLET created (Sepolia test network)')
+      setWallet({ address: r.address, busy: false, error: null, confirmDrop: false })
+      ctx.current.tools = toolsNow()
+    } catch (e) { setWallet((w) => ({ ...w, busy: false, error: String(e?.message || e) })) }
+  }
+  function walletRemove () {
+    if (!wallet.confirmDrop) { setWallet((w) => ({ ...w, confirmDrop: true })); return }
+    vaultDrop(); setState('wallet.address', null); log('WALLET removed')
+    setWallet({ address: null, busy: false, error: null, confirmDrop: false })
+    ctx.current.tools = toolsNow()
+  }
+
   async function deliver (action) {
+    if (action.app === 'wallet') return deliverPayment(action)
     if (action.app === 'calendar') return deliverEvent(action)
     if (action.app === 'contact') return deliverContact(action)
     if (action.app === 'mail') {
@@ -725,6 +783,31 @@ export default function App () {
   async function probe () {
     const m = () => { const x = memory(); return `${Math.round(x.footprintMB)} MB used, ${Math.round(x.availableMB)} MB left` }
     log(`PROBE features ${JSON.stringify(Object.fromEntries(Object.entries(getStatus()).map(([k, v]) => [k, v.state])))} | ${m()} | think ${THINK}`)
+    // --bench=llm: the speed bench (eval/android-llm-bench.sh runs it once per engine setting).
+    // Pure decoding twice, then four fixed requests with no history; every number goes to the log as
+    // BENCH lines, the engine's own per-step numbers as TRACE lines.
+    if (arg('bench', '') === 'llm') {
+      log(`BENCH start ${JSON.stringify(Object.fromEntries(Object.entries(getStatus()).map(([k, v]) => [k, v.state])))}`)
+      // Everything loaded first (voice and listening load after the brain): the first request must not wait for them.
+      for (let i = 0; i < 120 && Object.values(getStatus()).some((v) => v.state === 'loading'); i++) await new Promise((r) => setTimeout(r, 500))
+      await new Promise((r) => setTimeout(r, 2000))
+      const id = modelId('brain')
+      log(`BENCH config ${JSON.stringify({ place: getState('llm.place') || 'default', brain: getState('brain.local') || getState('brain.file') || 'q4_k_m-imat', think: THINK, thinkAfter: THINK_AFTER })}`)
+      for (let i = 0; i < 2; i++) {
+        const t0 = Date.now()
+        const run = sdk.completion({ modelId: id, history: [{ role: 'system', content: 'You are a counter.' }, { role: 'user', content: 'Count from 1 to 80, separated by commas.' }], stream: true, kvCache: false, captureThinking: true, generationParams: { temp: 0, seed: 7, predict: 128, reasoning_budget: 0 } })
+        for await (const _ of run.events) {} // eslint-disable-line no-unused-vars
+        const f = await run.final
+        log(`BENCH decode ${JSON.stringify({ ms: Date.now() - t0, stats: f?.stats || null })}`)
+      }
+      for (const q of ["What's the weather like here today?", "What's Thomas Blanc's phone number?", 'What is on tomorrow?', 'How long would it take me to walk to the nearest pharmacy?']) {
+        const r = await ask(q, { quiet: true })
+        log(`BENCH turn ${JSON.stringify({ q, ms: r?.ms, tools: (r?.calls || []).map((c) => c.name) })}`)
+      }
+      log(`BENCH memory ${m()}`)
+      log('PROBE done')
+      return
+    }
     // --listen=N: the real microphone for N seconds (a person or the Mac's `say` speaks), then the
     // normal path: TranscribePsy, BotPsy, the answer. Logs LISTEN start so the Mac knows when to speak.
     if (arg('listen', '')) {
@@ -932,6 +1015,20 @@ export default function App () {
               ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={async () => { await mailBox.disconnect(); setMailConf(null); ctx.current.tools = toolsNow(); ctx.current.me = null }}><Text style={s.btnSmallText}>Disconnect</Text></Pressable>
               : !mailForm ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={() => setMailForm({ step: 'address', address: '', password: '' })}><Text style={s.btnSmallText}>Connect</Text></Pressable> : null}
           </View>
+          {Platform.OS === 'android'
+            ? (
+              <View style={s.row}>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.rowTitle}>Wallet (test network)</Text>
+                  <Text style={s.muted} selectable>{wallet.address ? `${wallet.address.slice(0, 10)}…${wallet.address.slice(-6)} on Sepolia` : 'Not set up. Payments open with your fingerprint.'}</Text>
+                  {wallet.error ? <Text style={s.err}>{wallet.error}</Text> : null}
+                </View>
+                {wallet.address
+                  ? <Pressable accessibilityRole="button" style={s.btnSmall} onPress={walletRemove}><Text style={s.btnSmallText}>{wallet.confirmDrop ? 'Tap to remove' : 'Remove'}</Text></Pressable>
+                  : <Pressable accessibilityRole="button" style={[s.btnSmall, wallet.busy && s.off]} disabled={wallet.busy} onPress={walletSetup}><Text style={s.btnSmallText}>{wallet.busy ? 'Creating' : 'Create'}</Text></Pressable>}
+              </View>
+              )
+            : null}
           {mailForm && !mailConf
             ? (
               <View style={{ gap: 8 }}>
@@ -1068,6 +1165,27 @@ function PimCard ({ a, done, onConfirm }) {
 
 function SendCard ({ a, done, onConfirm }) {
   if (a.app === 'calendar' || a.app === 'contact') return <PimCard a={a} done={done} onConfirm={onConfirm} />
+  if (a.app === 'wallet') {
+    return (
+      <View style={[s.card, s.sendCard]} accessibilityRole="summary" accessibilityLabel={`Send ${a.amount} test ETH to ${a.to}`}>
+        <View style={s.sendHead}>
+          <Text style={s.sendApp}>Wallet</Text>
+          <Text style={s.sendTo} numberOfLines={1}>{a.net}</Text>
+        </View>
+        <Text style={s.eSubject}>{a.amount} test ETH</Text>
+        <Text style={s.eBody} selectable>To {a.to}</Text>
+        <Text style={s.muted}>Network fee about {a.fee} ETH. Your fingerprint, face or screen lock confirms.</Text>
+        {done
+          ? <Text style={[s.muted, done === 'sent' && { color: C.acc }, done === 'failed' && { color: C.bad }]}>{{ sending: 'Waiting for your fingerprint', sent: 'Sent', failed: 'Not sent', cancelled: 'Cancelled' }[done] || done}</Text>
+          : (
+            <View style={s.confirm}>
+              <Pressable accessibilityRole="button" style={s.btn} onPress={() => onConfirm(a, true)}><Text style={s.btnText}>Send</Text></Pressable>
+              <Pressable accessibilityRole="button" style={s.btnGhost} onPress={() => onConfirm(a, false)}><Text style={s.btnGhostText}>Cancel</Text></Pressable>
+            </View>
+            )}
+      </View>
+    )
+  }
   const mail = a.app === 'mail'
   const app = mail ? 'Mail' : /whatsapp/i.test(a.app || '') ? 'WhatsApp' : 'Messages'
   return (
@@ -1098,7 +1216,7 @@ function SendCard ({ a, done, onConfirm }) {
 
 function Item ({ it, onConfirm }) {
   if (it.k === 'user') return <View style={s.user}>{it.photo ? <Image source={{ uri: it.photo }} style={s.thumb} /> : null}<Text style={s.userText}>{it.text}</Text></View>
-  if (it.k === 'note') return <Text style={s.muted}>{it.text}</Text>
+  if (it.k === 'note') return it.url ? <Pressable accessibilityRole="link" onPress={() => Linking.openURL(it.url)}><Text style={[s.muted, { textDecorationLine: 'underline' }]}>{it.text}</Text></Pressable> : <Text style={s.muted}>{it.text}</Text>
   return (
     <View style={s.jarvis}>
       {it.cards?.map((c, i) => <Card key={i} c={c} />)}
@@ -1203,6 +1321,15 @@ function Card ({ c }) {
             <Text style={s.wMax}>{d.max}°</Text>
           </View>
         ))}
+      </View>
+    )
+  }
+  if (c.type === 'wallet') {
+    return (
+      <View style={s.card}>
+        <Text style={s.muted}>Wallet, {c.net}</Text>
+        <Text style={s.cName}>{c.eth} test ETH</Text>
+        <Text style={s.muted} selectable>{c.address}</Text>
       </View>
     )
   }

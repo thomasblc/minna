@@ -70,3 +70,12 @@ export const contactSave = pim('contactSave')
 export const contactDelete = pim('contactDelete')
 // iOS: calendar access, "granted" | "denied" | "ask" (ask = true shows iOS's prompt). Android: PermissionsAndroid.
 export const calAccess = pim('calAccess')
+
+// The wallet vault (Android): the wallet's recovery phrase opens only with the user's fingerprint,
+// face or screen lock, once per use. vaultStatus() -> { exists, auth: 'ok' | reason };
+// vaultStore/vaultOpen resolve { ok } / { secret } or { error } ('cancelled' when the user said no).
+// Never log what vaultOpen returns.
+export const vaultStatus = () => { try { return Native.vaultStatus?.() || { exists: false, auth: 'This phone has no wallet vault.' } } catch { return { exists: false, auth: 'This phone has no wallet vault.' } } }
+export const vaultStore = (secret, title, subtitle = '') => Native.vaultStore ? Native.vaultStore(String(secret), String(title), String(subtitle)) : Promise.resolve({ error: 'This phone has no wallet vault.' })
+export const vaultOpen = (title, subtitle = '') => Native.vaultOpen ? Native.vaultOpen(String(title), String(subtitle)) : Promise.resolve({ error: 'This phone has no wallet vault.' })
+export const vaultDrop = () => { try { return !!Native.vaultDrop?.() } catch { return false } }

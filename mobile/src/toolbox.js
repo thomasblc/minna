@@ -26,7 +26,9 @@ const QUICK = true
 const quick = (en) => (QUICK && en ? { done: { en }, quick: true } : {})
 // Calendar and contact writes: Android first (JarvisPim.kt); iOS and the Mac join with their adapters.
 export const PIM_TOOLS = ['read_calendar', 'create_event', 'change_event', 'save_contact']
-export const DEVICE_TOOLS = ANDROID ? [...PHONE_TOOLS, 'read_messages', 'look_at_screen', ...PIM_TOOLS] : [...PHONE_TOOLS, ...PIM_TOOLS]
+// The wallet (Android, test network): shown to the model only once a wallet exists (App.js toolsNow).
+export const WALLET_TOOLS = ['wallet_balance', 'send_crypto']
+export const DEVICE_TOOLS = ANDROID ? [...PHONE_TOOLS, 'read_messages', 'look_at_screen', ...PIM_TOOLS, ...WALLET_TOOLS] : [...PHONE_TOOLS, ...PIM_TOOLS]
 const digits = (x) => String(x || '').replace(/[^\d]/g, '').slice(-9)
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
@@ -70,6 +72,28 @@ async function contacts () {
 }
 
 // ---- location: asked only when a tool needs it -------------------------------------------------
+// The wallet's test network, read without the recovery phrase (a balance needs only the address).
+const SEPOLIA = 'https://ethereum-sepolia-rpc.publicnode.com'
+async function sepoliaRpc (method, params) {
+  const r = await fetch(SEPOLIA, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })
+  const j = await r.json()
+  if (j.error) throw new Error(j.error.message)
+  return j.result
+}
+const sepoliaBalance = async (address) => BigInt(await sepoliaRpc('eth_getBalance', [address, 'latest']))
+/** 1234500000000000n -> "0.0012345" (no float rounding). */
+function ethText (wei) {
+  const s = wei.toString().padStart(19, '0')
+  const whole = s.slice(0, -18).replace(/^0+(?=\d)/, ''); const frac = s.slice(-18).replace(/0+$/, '').slice(0, 6)
+  return frac ? `${whole}.${frac}` : whole
+}
+/** "0.001" or 0.001 -> wei, exactly; null when it is not a plain decimal. */
+function toWei (amount) {
+  const t = typeof amount === 'number' ? amount.toFixed(18).replace(/0+$/, '').replace(/\.$/, '') : String(amount ?? '').trim()
+  const m = /^(\d+)(?:\.(\d{1,18}))?$/.exec(t)
+  return m ? BigInt(m[1]) * 10n ** 18n + BigInt((m[2] || '').padEnd(18, '0') || '0') : null
+}
+
 async function here (ctx) {
   // A fix younger than 10 minutes is reused (a session can last while the user moves).
   if (ctx.location && Date.now() - (ctx.locationAt || 0) < 10 * 60e3) return ctx.location
@@ -449,6 +473,36 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
         : await use('images', () => imageGenerate(String(prompt), seed, out))
       if (!r || r.error) return { text: `The picture could not be made: ${r?.error || 'the image model is not available'}.`, error: true }
       return { text: `The picture is made and shown to the user (${Math.round(r.ms)} ms).`, done: { en: 'Here is the picture.', fr: "Voici l'image." }, cards: [{ type: 'image', uri: 'file://' + r.path, prompt: String(prompt), ms: r.ms }] }
+    },
+
+    async wallet_balance () {
+      const address = getState('wallet.address')
+      if (!address) return { text: 'There is no wallet on this phone yet: the user can create one in Settings, Wallet.' }
+      const wei = await sepoliaBalance(address).catch(() => null)
+      if (wei == null) return { text: 'The test network did not answer. Try again in a moment.', error: true }
+      const eth = ethText(wei)
+      return { text: `The wallet holds ${eth} test ETH on the Sepolia test network.`, cards: [{ type: 'wallet', address, eth, net: 'Sepolia test network' }], ...quick(`Your wallet holds ${eth} test ETH, on the Sepolia test network.`) }
+    },
+
+    async send_crypto ({ to, amount }, ctx) {
+      const from = getState('wallet.address')
+      if (!from) return { text: 'There is no wallet on this phone yet: the user can create one in Settings, Wallet.' }
+      const addr = String(to || '').trim()
+      if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) return { text: 'That is not an Ethereum address (0x followed by 40 characters). Ask the user for it.' }
+      // The address must be the one the user gave, character for character: a model can change one.
+      if (!String(ctx?.heard || ctx?.said || '').includes(addr.toLowerCase())) return { text: 'The address is not the one the user gave. Ask the user to say or paste it again.' }
+      const wei = toWei(amount)
+      if (wei == null || wei <= 0n) return { text: 'How much? Ask the user for an amount in ETH.' }
+      if (wei > 5n * 10n ** 16n) return { text: 'Test sends are capped at 0.05 ETH. Ask for a smaller amount.' }
+      const [have, gas] = await Promise.all([sepoliaBalance(from), sepoliaRpc('eth_gasPrice', [])]).catch(() => [null, null])
+      if (have == null) return { text: 'The test network did not answer. Try again in a moment.', error: true }
+      const fee = BigInt(gas) * 21000n
+      if (have < wei + fee) return { text: `Not enough in the wallet: it holds ${ethText(have)} test ETH, and this needs ${ethText(wei + fee)} with the network fee.` }
+      const summary = `Send ${ethText(wei)} test ETH to ${addr.slice(0, 6)}…${addr.slice(-4)}? About ${ethText(fee)} ETH network fee. You confirm with your fingerprint.`
+      return {
+        text: `Waiting for the user to confirm: ${ethText(wei)} test ETH to ${addr}.`,
+        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', to: addr, handle: addr, wei: String(wei), amount: ethText(wei), fee: ethText(fee), net: 'Sepolia test network', summary }
+      }
     },
 
     async get_directions ({ destination, mode = 'driving', from = null }, ctx) {

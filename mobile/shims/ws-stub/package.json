@@ -1,0 +1,9 @@
+{
+  "name": "ws",
+  "version": "8.99.0-jarvis-stub",
+  "private": true,
+  "description": "Stands in for ws inside ethers: Jarvis's wallet talks to the network over HTTP only, and the real ws pulls Node-only addons the Bare worker cannot bundle.",
+  "type": "module",
+  "main": "index.js",
+  "exports": { ".": "./index.js" }
+}

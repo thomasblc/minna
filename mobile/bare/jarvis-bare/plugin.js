@@ -15,6 +15,7 @@ import fs from 'bare-fs'
 import Hyperswarm from 'hyperswarm'
 import hcrypto from 'hypercore-crypto'
 import { createFriends, busyFor } from '../../../core/friends.mjs'
+import WalletManagerEvm from '@tetherto/wdk-wallet-evm'
 
 // The mail client uses Buffer and TextDecoder as globals (Node has both).
 if (!globalThis.Buffer) globalThis.Buffer = BareBuffer
@@ -22,6 +23,41 @@ if (!globalThis.TextDecoder) globalThis.TextDecoder = BareTextDecoder
 useSockets({ tls, net })
 
 const any = z.object({}).catchall(z.unknown())
+
+// ---- The wallet (Tether's WDK), test network only ---------------------------------------------------
+// The recovery phrase lives in the app's vault (Android Keystore, opened only by the user's fingerprint,
+// face or screen lock); each signing request brings it, and the keys are wiped when the request ends.
+// Only Sepolia (Ethereum's test network, worthless coins) until the wallet has been reviewed.
+const NETS = { sepolia: { rpc: 'https://ethereum-sepolia-rpc.publicnode.com', chainId: 11155111 } }
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/
+async function withAccount (seed, net, fn) {
+  const n = NETS[net]
+  if (!n) throw new Error(`Only the test network is allowed (${Object.keys(NETS).join(', ')}).`)
+  if (!WalletManagerEvm.isValidSeedPhrase(String(seed || ''))) throw new Error('The recovery phrase is not valid.')
+  // transferMaxFee: no transfer may cost more than 0.001 ETH in fees.
+  const w = new WalletManagerEvm(String(seed), { provider: n.rpc, transferMaxFee: 10n ** 15n })
+  try { return await fn(await w.getAccount(0)) } finally { try { w.dispose?.() } catch {} }
+}
+const walletHandlers = {
+  // A new 12-word recovery phrase from WDK (its own secure randomness) and its address.
+  walletCreate: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => {
+    const seed = WalletManagerEvm.getRandomSeedPhrase(12)
+    const address = await withAccount(seed, req.net || 'sepolia', (a) => a.getAddress())
+    return { seed, address }
+  } }),
+  walletAddress: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ address: await withAccount(req.seed, req.net || 'sepolia', (a) => a.getAddress()) }) }),
+  // Sends native test ETH (wei as a decimal string). The app asked the user (card + fingerprint) first.
+  walletSend: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => {
+    if (!ADDRESS.test(String(req.to))) throw new Error('Not an Ethereum address.')
+    const value = BigInt(String(req.wei))
+    if (value <= 0n) throw new Error('Nothing to send.')
+    return json(await withAccount(req.seed, req.net || 'sepolia', async (a) => {
+      const q = await a.quoteSendTransaction({ to: String(req.to), value })
+      const r = await a.sendTransaction({ to: String(req.to), value })
+      return { hash: r.hash, fee: String(r.fee ?? q.fee) }
+    }))
+  } })
+}
 const json = (v) => JSON.parse(JSON.stringify(v)) // Dates to strings: replies must be plain JSON
 
 // The account lives in the app (the password in the iOS Keychain); each request brings it.
@@ -101,6 +137,7 @@ export default definePlugin({
     friendsInvite: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ code: await need().invite(req.name ? String(req.name) : null) }) }),
     friendsAccept: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ friend: await need().accept(String(req.code), req.name ? String(req.name) : null) }) }),
     friendsAsk: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => json(await need().ask(String(req.friend), String(req.intent), req.payload || {}, Number(req.ms) || 8000)) }),
-    mailSend: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => json(await account(req).send(req.mail)) })
+    mailSend: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => json(await account(req).send(req.mail)) }),
+    ...walletHandlers
   }
 })

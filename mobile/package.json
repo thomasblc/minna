@@ -18,6 +18,7 @@
     "@qvac/sdk": "0.24.0",
     "@qvac/tts-ggml-android-arm64": "0.15.1",
     "@qvac/tts-ggml-ios": "0.15.1",
+    "@tetherto/wdk-wallet-evm": "^1.0.0-beta.27",
     "expo": "~58.0.26",
     "expo-audio": "~58.0.12",
     "expo-build-properties": "~58.0.12",
@@ -39,5 +40,10 @@
   },
   "devDependencies": {
     "@babel/core": "^7.25.0"
+  },
+  "overrides": {
+    "ethers": {
+      "ws": "file:../../shims/ws-stub"
+    }
   }
 }

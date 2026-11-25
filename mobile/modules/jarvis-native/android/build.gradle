@@ -13,3 +13,8 @@ android {
     versionName "0.1.0"
   }
 }
+
+dependencies {
+  // The wallet vault: the system fingerprint / face / screen-lock prompt with a Keystore key.
+  implementation 'androidx.biometric:biometric:1.1.0'
+}

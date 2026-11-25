@@ -241,6 +241,19 @@ class JarvisNativeModule : Module() {
       }
     }
 
+    // ---- The wallet vault (JarvisVault): the seed opens only with the user's fingerprint, face or
+    // screen lock, once per use. The secret never goes to the log.
+    Function("vaultStatus") { mapOf("exists" to JarvisVault.exists(context), "auth" to JarvisVault.canAuthenticate(context)) }
+    AsyncFunction("vaultStore") { secret: String, title: String, subtitle: String, promise: Promise ->
+      val a = appContext.currentActivity as? androidx.fragment.app.FragmentActivity ?: return@AsyncFunction promise.resolve(mapOf("error" to "Jarvis is not on screen."))
+      JarvisVault.store(context, a, secret, title, subtitle) { err -> promise.resolve(if (err == null) mapOf("ok" to true) else mapOf("error" to err)) }
+    }
+    AsyncFunction("vaultOpen") { title: String, subtitle: String, promise: Promise ->
+      val a = appContext.currentActivity as? androidx.fragment.app.FragmentActivity ?: return@AsyncFunction promise.resolve(mapOf("error" to "Jarvis is not on screen."))
+      JarvisVault.open(context, a, title, subtitle) { secret, err -> promise.resolve(if (secret != null) mapOf("secret" to secret) else mapOf("error" to (err ?: "cancelled"))) }
+    }
+    Function("vaultDrop") { JarvisVault.drop(context); true }
+
     // ---- Android only -------------------------------------------------------------------------
 
     // Sends an SMS from this phone (after the user's yes in Jarvis). Resolves "sent" or an error.
