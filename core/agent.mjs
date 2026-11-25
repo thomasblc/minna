@@ -461,8 +461,9 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
         if (c.name === 'web_search') sources += `\n${r.text}`
       }
       // Event titles and notes can be written by anyone (an invitation lands in the calendar by
-      // itself): calendar text that gives orders blocks every action of this request, as a message would.
-      if (['read_calendar', 'change_event', 'create_event'].includes(c.name) && !r.error && ORDERS.test(r.text || '')) {
+      // itself), and so can a contact card (a shared vCard, a synced account): text there that gives
+      // orders blocks every action of this request, as a message would.
+      if (['read_calendar', 'change_event', 'create_event', 'find_contact', 'upcoming_birthdays'].includes(c.name) && !r.error && ORDERS.test(r.text || '')) {
         untrusted = true; orders = true
         orderLines.push(...String(r.text).split(/[\n;]/).filter((l) => ORDERS.test(l)))
       }

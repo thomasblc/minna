@@ -20,7 +20,10 @@ const allTools = argv.includes('--all-tools')
 const only = argv.includes('--only') ? argv[argv.indexOf('--only') + 1].split(',') : null
 // --router llm (default: the writer model picks the tools) or keywords (the old word list)
 // --phone: what fits a 4 GB phone. BotPsy alone (4-bit), every tool shown, no writer, no LLM router.
-const phone = argv.includes('--phone')
+// --android: the same, with the tools an Android phone with a wallet offers (DEVICE_TOOLS in
+// mobile/src/toolbox.js: messages, screen, calendar, contacts, wallet) and the compact definitions.
+const android = argv.includes('--android')
+const phone = argv.includes('--phone') || android
 if (phone && !process.env.JARVIS_BRAIN) BRAIN.file = 'botpsy-0.8b-q4_k_m-imat.gguf'
 // --think <n>: cap BotPsy's thinking at n tokens per step (a phone makes ~44 tokens/s)
 // --cache: prime the system prompt and tools once (what the phone does), JARVIS_PREFIX_CACHE=1 needed
@@ -43,7 +46,8 @@ const toolbox = createToolbox()
 // The iPhone's tools (PHONE_TOOLS in mobile/src/toolbox.js, mail connected); keep the two lists equal.
 const PHONE_TOOLS = ['get_weather', 'get_location', 'web_search', 'find_contact', 'upcoming_birthdays', 'send_message', 'get_directions', 'generate_image', 'look_at_photo', 'read_emails', 'send_email', 'ask_friend_availability']
 // --compact: the short tool definitions phones use (core/tools.mjs COMPACT).
-const shared = { tools: phone ? PHONE_TOOLS : undefined, compactTools: argv.includes('--compact') }
+const ANDROID_TOOLS = [...PHONE_TOOLS, 'read_messages', 'look_at_screen', 'read_calendar', 'create_event', 'change_event', 'save_contact', 'wallet_balance', 'send_crypto']
+const shared = { tools: android ? ANDROID_TOOLS : phone ? PHONE_TOOLS : undefined, compactTools: android || argv.includes('--compact') }
 const cases = SOURCE.filter((c) => !only || only.includes(c.g))
 const out = []
 const groups = {}
