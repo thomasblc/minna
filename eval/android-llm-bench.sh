@@ -27,12 +27,22 @@ SETTINGS=(
   "q40-tb8|--llm=cpu,threads=4,threads-batch=8 --brain-local=botpsy-0.8b-q4_0.gguf"
   "t3|--llm=cpu,threads=3 --brain-local=off"
   "t6|--llm=cpu,threads=6 --brain-local=off"
+  "q40-fa|--llm=cpu,threads=4,flash-attn=on --brain-local=botpsy-0.8b-q4_0.gguf"
+  "q40-kvq8|--llm=cpu,threads=4,flash-attn=on,cache-type-k=q8_0,cache-type-v=q8_0 --brain-local=botpsy-0.8b-q4_0.gguf"
+  "q40-kq8|--llm=cpu,threads=4,flash-attn=on,cache-type-k=q8_0 --brain-local=botpsy-0.8b-q4_0.gguf"
+  "q40-mask|--llm=cpu,threads=4,cpu-mask=f0 --brain-local=botpsy-0.8b-q4_0.gguf"
 )
 ONLY="${ONLY:-}"
 TOK=$(adb shell cat /sdcard/Android/data/$PKG/files/probe-token | tr -d '\r')
-for s in "${SETTINGS[@]}"; do
+# REPEAT=2: every chosen setting twice, interleaved (A B C A B C), logs <name>.log and <name>-2.log.
+REPEAT="${REPEAT:-1}"
+RUNS=()
+for r in $(seq 1 "$REPEAT"); do for s in "${SETTINGS[@]}"; do RUNS+=("$r|$s"); done; done
+for rs in "${RUNS[@]}"; do
+  rep=${rs%%|*}; s=${rs#*|}
   name=${s%%|*}; a=${s#*|}
   [ -n "$ONLY" ] && [[ " $ONLY " != *" $name "* ]] && continue
+  [ "$rep" -gt 1 ] && name="$name-$rep"
   echo "== $name: $a"
   # After a force-stop the notification listener restarts Jarvis's process by itself, with no
   # arguments, and a later "am start" only brings that one to the front (the setting is then never
