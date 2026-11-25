@@ -168,20 +168,28 @@ async function startBare () {
 
 // The email account: settings in UserDefaults, the app password in the iOS Keychain. The IMAP and
 // SMTP client itself runs in the Bare worker (React Native has no TLS sockets).
+// Every secret uses the same options: on iOS the Keychain item opens only while the phone is
+// unlocked and never leaves this device (no backup, no iCloud Keychain). Android ignores the field.
+const SECURE = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }
 const mailBox = {
   conf: getState('mail.conf'),
   connected () { return !!this.conf },
-  async password () { return SecureStore.getItemAsync('mail.password') },
+  async password () {
+    const v = await SecureStore.getItemAsync('mail.password', SECURE)
+    // A password saved before these options were set is saved again once with them.
+    if (v && !getState('secure.thisDeviceOnly')) { await SecureStore.setItemAsync('mail.password', v, SECURE).catch(() => {}); setState('secure.thisDeviceOnly', true) }
+    return v
+  },
   async read (query) { await startBare(); return (await bare.mailRead(this.conf, await this.password(), query)).mails },
   async send (mail) { await startBare(); return bare.mailSend(this.conf, await this.password(), mail) },
   async connect (address, password) {
     await startBare()
     const { conf } = await bare.mailConnect(address, password)
-    await SecureStore.setItemAsync('mail.password', String(password).replace(/\s+/g, ''))
+    await SecureStore.setItemAsync('mail.password', String(password).replace(/\s+/g, ''), SECURE); setState('secure.thisDeviceOnly', true)
     setState('mail.conf', conf); this.conf = conf
     return conf
   },
-  async disconnect () { setState('mail.conf', null); this.conf = null; await SecureStore.deleteItemAsync('mail.password').catch(() => {}) }
+  async disconnect () { setState('mail.conf', null); this.conf = null; await SecureStore.deleteItemAsync('mail.password', SECURE).catch(() => {}) }
 }
 
 // Friends' Jarvis over Hyperswarm, in the Bare worker. Identity and friends in Documents/p2p.
