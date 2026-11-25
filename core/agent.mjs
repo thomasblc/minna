@@ -450,6 +450,10 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
         untrusted = true; orders = true
         orderLines.push(...String(r.text).split(/[\n;]/).filter((l) => ORDERS.test(l)))
       }
+      // An action the tool refused for a reason the user must hear as it is (no funds, an amount
+      // they never said): said by our code, not paraphrased by the model (it said "I need to check
+      // your balance first" over "not enough in the wallet", 2026-11-25).
+      if (tier === 'act' && r.refuse) return { reply: r.refuse[lang] || r.refuse.en, calls, toolsShown: names, ms: performance.now() - t0, steps: step + 1, tokens }
       if (tier === 'act' && r.action) {
         // Stop here: nothing happens until the user says yes. The question is written by our code.
         if (lang === 'fr' && ['send_message', 'send_email'].includes(c.name)) r.action.summary = `J'envoie à ${r.action.to} « ${r.action.text} »${r.action.app === 'whatsapp' ? ' sur WhatsApp' : ''} ?`

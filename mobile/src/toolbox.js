@@ -512,8 +512,10 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
     },
 
     async send_crypto ({ to, amount }, ctx) {
+      // A refusal is said as written (core/agent.mjs r.refuse).
+      const no = (en, extra = {}) => ({ text: en, refuse: { en }, ...extra })
       const from = getState('wallet.address')
-      if (!from) return { text: 'There is no wallet on this phone yet: the user can create one in Settings, Wallet.' }
+      if (!from) return no('There is no wallet on this phone yet. Create one in Settings, Wallet.')
       // The address and the amount must be the user's own, from this request: a model can change one
       // character, and a message or a page read earlier must never choose where money goes.
       // This request, or the one just before it (an address pasted after "send 0.01 ETH to Bob").
@@ -521,15 +523,15 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       const said = [...new Set(words.match(/(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g) || [])]
         .filter((a, i, all) => all.findIndex((b) => b.toLowerCase() === a.toLowerCase()) === i)
       const addr = said.find((a) => a.toLowerCase() === String(to || '').trim().toLowerCase()) || (said.length === 1 ? said[0] : null)
-      if (!addr) return { text: said.length > 1 ? 'Several addresses were given: ask the user which one.' : 'There is no full Ethereum address (0x followed by 40 characters) in what the user said. Ask the user to paste the address and say the amount again.' }
+      if (!addr) return no(said.length > 1 ? 'Which address? You gave more than one.' : 'Paste the full address, 0x followed by 40 characters, and say the amount again.')
       const wei = toWei(amount)
-      if (wei == null || wei <= 0n) return { text: 'How much? Ask the user for an amount in ETH.' }
-      if (!saidAmounts(words.split(addr).join(' ').replace(/0x[0-9a-fA-F]+/g, ' ')).some((w) => w === wei)) return { text: 'The amount is not one the user said. Ask the user how much to send, in ETH.' }
-      if (wei > 5n * 10n ** 16n) return { text: 'Test sends are capped at 0.05 ETH. Ask for a smaller amount.' }
+      if (wei == null || wei <= 0n) return no('How much ETH?')
+      if (!saidAmounts(words.split(addr).join(' ').replace(/0x[0-9a-fA-F]+/g, ' ')).some((w) => w === wei)) return no('How much ETH should I send? Say the amount.')
+      if (wei > 5n * 10n ** 16n) return no('Test sends are capped at 0.05 ETH.')
       let have, maxFee
-      try { [have, maxFee] = await Promise.all([sepoliaBalance(from), sepoliaMaxFee()]) } catch (e) { return { text: `The test network did not answer (${e?.message || e}). Try again in a moment.`, error: true } }
-      if (maxFee > 10n ** 15n) return { text: 'The test network fee is unusually high right now (over 0.001 ETH). Try again later.' }
-      if (have < wei + maxFee) return { text: `Not enough in the wallet: it holds ${ethText(have)} test ETH, and this needs up to ${ethText(wei + maxFee)} with the network fee.` }
+      try { [have, maxFee] = await Promise.all([sepoliaBalance(from), sepoliaMaxFee()]) } catch (e) { return no('The test network did not answer. Try again in a moment.', { error: true }) }
+      if (maxFee > 10n ** 15n) return no('The test network fee is unusually high right now. Try again later.')
+      if (have < wei + maxFee) return no(`Not enough in the wallet: it holds ${ethShort(have)} test ETH, and this needs up to ${ethShort(wei + maxFee)} with the network fee.`)
       const summary = `Send ${ethText(wei)} test ETH to ${addr.slice(0, 10)}…${addr.slice(-8)}? Network fee at most ${ethShort(maxFee)} ETH. You confirm with your fingerprint.`
       return {
         text: `Waiting for the user to confirm: ${ethText(wei)} test ETH.`,

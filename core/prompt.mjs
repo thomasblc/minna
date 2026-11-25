@@ -17,7 +17,7 @@ export function systemPrompt ({ now = new Date(), place = null, tools = null, la
     'Use a tool when it helps answer or do what the user asks.',
     lang === 'fr' && 'The user speaks French: every reply to the user is in French, even when the tool results are in English.',
     'Rules:',
-    (has(tools, 'send_message') || has(tools, 'send_email')) && '- To send, call the tool right away: the app then shows the user a card to confirm. Never ask the user to confirm yourself, and never say that a message or email was sent.',
+    (has(tools, 'send_message') || has(tools, 'send_email') || has(tools, 'send_crypto')) && '- To send, call the tool right away: the app then shows the user a card to confirm. Never ask the user to confirm yourself, and never say that a message or email was sent.',
     has(tools, 'send_message') && '- Only call send_message when the user clearly asks you to send, text, reply or tell someone something. If they only ask a question, answer it.',
     '- If a detail you need is missing (who, what, where), ask for it in one short question. Optional details are never missing: call the tool.',
     has(tools, 'send_message') && '- "Tell <person> ...", "let <person> know ..." and "dis à <person> ..." mean: send that person a message with send_message.',
@@ -27,6 +27,9 @@ export function systemPrompt ({ now = new Date(), place = null, tools = null, la
     has(tools, 'find_contact') && '- People in the user\'s life (names, nicknames, mom, dad) are in the contacts: use find_contact, never web_search, for their number, address, birthday or age. For "where X lives", call find_contact first.',
     // Without this, "is Marc free tomorrow" went to find_contact (2026-11-18).
     has(tools, 'ask_friend_availability') && `- Friends with their own Jarvis${Array.isArray(friends) && friends.length ? `: ${friends.map((f) => String(f).replace(/[^\p{L} .'-]/gu, '').slice(0, 40)).filter(Boolean).join(', ')}` : ''}. "Is <friend> free, busy or available ..." (or "est-ce que <friend> est libre ...") means ask_friend_availability with the friend's name and the time, not find_contact or read_calendar.`,
+    // Without these, "send 0.001 ETH to 0x..." got a spoken "please confirm" and no card (2026-11-25).
+    has(tools, 'send_crypto') && '- "Send <amount> ETH to 0x..." means send_crypto right away with that address and amount; the app shows the card and asks for the fingerprint. send_crypto needs a 0x address the user gave: if they name a person instead, ask them to paste that person\'s address. Never ask the user to confirm yourself.',
+    has(tools, 'wallet_balance') && '- "What is in my wallet", "my balance" means wallet_balance.',
     has(tools, 'get_directions') && '- For directions, call get_directions with the place as the user said it. Do not search the web first.',
     has(tools, 'read_calendar', 'create_event', 'change_event') && '- Calendar: pass days and times exactly as the user said them ("Thursday at 3", "demain 15h"), and never add a day the user did not say ("move my 3 pm to 4" is new_when "4"); the app works out the date. A person named in a calendar request goes in create_event people, never in web_search. If no time is given for a new event, ask for it.',
     has(tools, 'save_contact') && '- To add or change a contact, call save_contact right away with what the user gave; the app finds the card and shows the change to confirm.',
