@@ -336,7 +336,7 @@ export default function App () {
   const history = useRef([])
   // The send waiting for a yes (the card's buttons, or "yes, send it" said or typed, as on the Mac).
   const pendingRef = useRef(null)
-  const ctx = useRef({ router: 'all', tools: toolsNow(), me: mailBox.conf?.address || null, write: null, answer: getState('phone.writer', false) ? phoneAnswer : null, thinkBudget: THINK, thinkAfter: THINK_AFTER, friends: getState('friends.names', []), dialect: 'qwen35', cache: { ready: {} }, trace: (line) => log(`TRACE ${line}`) })
+  const ctx = useRef({ router: 'all', tools: toolsNow(), me: mailBox.conf?.address || null, write: null, answer: getState('phone.writer', false) ? phoneAnswer : null, thinkBudget: THINK, thinkAfter: THINK_AFTER, compactTools: Platform.OS === 'android', friends: getState('friends.names', []), dialect: 'qwen35', cache: { ready: {} }, trace: (line) => log(`TRACE ${line}`) })
   const voiceLang = useRef('en')
   const recorder = useAudioRecorder(RECORDING)
   const scroller = useRef(null)

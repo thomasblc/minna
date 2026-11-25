@@ -200,7 +200,45 @@ export function shortlist (text, previous = []) {
   return picked
 }
 
-export const defsFor = (names) => names.map((n) => TOOLS[n].def)
+// Phones read the tool definitions on every launch and keep them in front of every request: 2,250
+// tokens of them cost about 17 s at launch on the Seeker's CPU and slow every step's writing. The
+// compact set says the same in fewer words (descriptions one line, parameters a few words); the Mac
+// keeps the full set (its accuracy was tuned on it). '' drops a parameter's description.
+const COMPACT = {
+  get_weather: ['Weather forecast for a city; empty city = where the user is', { city: 'City, empty for here', date: 'YYYY-MM-DD, empty for today' }],
+  get_location: ["The user's current street, town and country", {}],
+  web_search: ['Search the web: news, facts, people, scores, hours, anything recent', {}],
+  find_contact: ["A person in the user's contacts (name, nickname, mom, dad): phone, email, address, birthday", { name: 'As the user said it' }],
+  upcoming_birthdays: ["Contacts' birthdays in the next days", { days: 'Days ahead, 7 by default' }],
+  send_message: ['Send a text message (SMS or WhatsApp) when the user asks to send, text, reply or tell someone. The user confirms', { contact: 'Name or relation, as said', text: 'The message itself: "tell Sarah I am late" -> "I am late"', app: '' }],
+  get_directions: ['Travel time and route from the user to a place, by its name ("nearest pharmacy", "the station")', { destination: 'Place as said', from: 'Only a start the user named', mode: '' }],
+  generate_image: ['Draw or generate a picture on this device', { prompt: 'Short visual description in English' }],
+  look_at_photo: ['Read and describe the photo the user just added', { question: 'Optional' }],
+  look_at_screen: ['Read what is on the screen now (this page, window, summarise this)', { question: 'Optional' }],
+  read_messages: ["The user's latest messages (SMS, WhatsApp), optionally from one person or unread", { contact: 'Optional', unread_only: '' }],
+  read_emails: ["The user's latest emails, optionally from one sender, unread, or about a topic", { from: 'Optional', about: 'Optional', unread_only: '' }],
+  send_email: ['Write and send an email when the user asks to email someone. The user confirms', { to: 'Name or email address', about: "What it says, in the user's words", subject: 'Only if given' }],
+  ask_friend_availability: ["Ask a friend's own Jarvis whether the friend is free at a time", { friend: 'As said', when: 'As said' }],
+  read_calendar: ["The user's calendar: what is on, when an event is, free or busy at a time", { when: 'As said; empty = next events', about: 'Optional words' }],
+  create_event: ['Add an event to the calendar (book, schedule, plan) and invite named people. The user confirms', { title: 'Short title', when: 'Day and time as said', duration_minutes: 'Only if said', place: 'Only if said', people: 'Names to invite' }],
+  change_event: ['Move, rename, change the place of or cancel a calendar event. The user confirms', { event: 'Which one, as said', new_when: 'Only to move', new_title: 'Only to rename', new_place: 'Only to change the place', cancel: 'true to cancel' }],
+  save_contact: ['Add or change a contact: number, email, address, birthday, nickname, company. The user confirms', { name: 'As said', phone: '', email: '', address: '', birthday: 'As said', nickname: '', company: '', replace: 'true if new or changed replaces the old' }],
+  wallet_balance: ["USD₮ in the user's own wallet on this phone (test network)", {}],
+  send_crypto: ['Send USD₮ to a 0x or name@tether.me address. The user confirms with a fingerprint', { to: 'Address exactly as given', amount: 'As said', asset: 'USD₮ unless another Tether token is named' }]
+}
+function compactDef (n) {
+  const d = TOOLS[n].def; const c = COMPACT[n]
+  if (!c) return d
+  const f = d.function || d
+  const props = Object.fromEntries(Object.entries(f.parameters?.properties || {}).map(([k, v]) => {
+    const { description, ...rest } = v
+    const short = c[1][k] === undefined ? description : c[1][k]
+    return [k, short ? { ...rest, description: short } : rest]
+  }))
+  const g = { ...f, description: c[0], parameters: { ...f.parameters, properties: props } }
+  return d.function ? { ...d, function: g } : g
+}
+export const defsFor = (names, compact = false) => names.map((n) => (compact ? compactDef(n) : TOOLS[n].def))
 
 // Which tools a request needs is decided by a language model reading it (the writer, Qwen3.5),
 // not by matching words: a list of words never covers every way of asking. BotPsy then sees only

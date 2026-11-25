@@ -216,7 +216,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
   const names = allTools ? undefined : ctx.router === 'all' ? ALL : routed?.length ? routed : routed ? ALL : ctx.router === 'keywords' ? shortlist(text, ctx.prevTools || []) : deskTools((await import('./tools.mjs')).TOOLS)
   // "Where am I": the router asked for the location and nothing else.
   const onlyWhereAmI = () => routed ? routed.length === 1 && routed[0] === 'get_location' : WHERE_AM_I.test(text)
-  const defs = allTools ? defsFor(deskTools((await import('./tools.mjs')).TOOLS)) : defsFor(names)
+  const defs = allTools ? defsFor(deskTools((await import('./tools.mjs')).TOOLS)) : defsFor(names, !!ctx.compactTools)
   // The eyes are unloaded when idle: if this request may need them, load them while BotPsy thinks.
   if (names?.some((n) => n === 'look_at_screen' || n === 'look_at_photo')) ctx.preloadEyes?.()
   // With a primed prefix (ctx.cache, see primePrefix), the system prompt must be the exact one that
@@ -536,7 +536,7 @@ async function primeNow ({ sdk, modelId, ctx, lang, now, id }) {
     modelId,
     history: [{ role: 'system', content: systemPrompt({ now: hourOf(now), place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, tools: names, lang }) }],
     stream: true,
-    tools: defsFor(names),
+    tools: defsFor(names, !!ctx.compactTools),
     toolDialect: ctx.dialect || 'qwen35',
     prefill: true,
     kvCache: key

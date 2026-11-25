@@ -42,7 +42,8 @@ const toolbox = createToolbox()
 
 // The iPhone's tools (PHONE_TOOLS in mobile/src/toolbox.js, mail connected); keep the two lists equal.
 const PHONE_TOOLS = ['get_weather', 'get_location', 'web_search', 'find_contact', 'upcoming_birthdays', 'send_message', 'get_directions', 'generate_image', 'look_at_photo', 'read_emails', 'send_email', 'ask_friend_availability']
-const shared = { tools: phone ? PHONE_TOOLS : undefined }
+// --compact: the short tool definitions phones use (core/tools.mjs COMPACT).
+const shared = { tools: phone ? PHONE_TOOLS : undefined, compactTools: argv.includes('--compact') }
 const cases = SOURCE.filter((c) => !only || only.includes(c.g))
 const out = []
 const groups = {}
