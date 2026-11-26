@@ -52,6 +52,7 @@ const paletteFor = (m) => { const k = colorModes[m]; return { mode: m, k, bg: k.
 const THEMES = Object.fromEntries(['dark', 'light'].map((m) => { const c = paletteFor(m); return [m, { C: c, s: makeStyles(c) }] }))
 let { C, s } = THEMES.dark
 
+const JS_LOADED = Date.now() // probes time friends against the JS start
 const args = (() => { try { return launchArgs() } catch { return [] } })()
 // A fatal JS error is written to jarvis.log before the app stops: the iOS crash report only says
 // "abort", never the message.
@@ -207,10 +208,19 @@ const mailBox = {
   // One retry: the first IMAP connection after launch can time out while the worker and TLS warm up
   // (seen on the iPhone: 20 s, then an error the model had to work around).
   async read (query) {
+    const t0 = Date.now()
     await startBare()
-    try { return (await bare.mailRead(this.conf, await this.password(), query)).mails } catch (e) {
+    const once = async () => {
+      const t1 = Date.now()
+      const r = await bare.mailRead(this.conf, await this.password(), query)
+      const t = r.timing || {}
+      // Numbers only: worker = waiting for the Bare worker, rpc = call time minus the worker's own total.
+      log(`MAIL timing worker ${t1 - t0} ms, rpc ${Date.now() - t1 - (t.total || 0)}, open ${t.open}, login ${t.login}, list ${t.list}, select ${t.select}, search ${t.search}, fetch ${t.fetch}, other ${t.other}, total ${t.total}, n ${(r.mails || []).length}`)
+      return r.mails
+    }
+    try { return await once() } catch (e) {
       log(`MAIL read failed once (${e?.name || 'Error'}), retrying`)
-      return (await bare.mailRead(this.conf, await this.password(), query)).mails
+      return await once()
     }
   },
   async send (mail) { await startBare(); return bare.mailSend(this.conf, await this.password(), mail) },
@@ -1298,13 +1308,14 @@ export default function App () {
         const t1 = Date.now()
         let online = false
         const waitS = arg('friends-ask-only', '') ? 60 : 180
-        for (let i = 0; i < waitS && !online; i++) {
+        // Every 250 ms, so launch-to-online is measured to a quarter second (epoch ms to match a Mac clock).
+        for (let i = 0; i < waitS * 4 && !online; i++) {
           const l = await friendsBox.list()
           setState('friends.count', l.friends.length); ctx.current.tools = toolsNow()
           online = l.friends.some((f) => f.name === name && f.online)
-          if (!online) await new Promise((r) => setTimeout(r, 1000))
+          if (!online) await new Promise((r) => setTimeout(r, 250))
         }
-        log(`FRIENDS ${online ? `online after ${Date.now() - t1} ms` : `not online after ${waitS} s`} (${Date.now() - t0} ms since start)`)
+        log(`FRIENDS ${online ? `online after ${Date.now() - t1} ms` : `not online after ${waitS} s`} (${Date.now() - t0} ms since start, ${Date.now() - JS_LOADED} ms since JS load, at ${Date.now()})`)
         await refreshFriends()
         if (arg('friends-when', '')) {
           const t = Date.now()
@@ -1320,6 +1331,15 @@ export default function App () {
           const t = Date.now()
           const r = await friendsBox.ask(name, 'note', { text: decodeURIComponent(arg('friends-note', '')) })
           log(`FRIENDS note in ${Date.now() - t} ms -> ${r?.error ? `error ${r.error}` : r?.answer}`)
+        }
+        // --friends-watch=<seconds>: every online/offline change of this friend, with epoch ms (the other
+        // phone is relaunched meanwhile; its launch time comes from its own log).
+        const watch = Number(arg('friends-watch', '0')) || 0
+        let was = online
+        for (let i = 0; i < watch * 4; i++) {
+          await new Promise((r) => setTimeout(r, 250))
+          const now = (await friendsBox.list()).friends.some((f) => f.name === name && f.online)
+          if (now !== was) { log(`FRIENDS watch ${now ? 'online' : 'offline'} at ${Date.now()}`); was = now }
         }
         const stay = Number(arg('friends-stay', '0')) || 0
         for (let i = 0; i < stay / 5; i++) { await new Promise((r) => setTimeout(r, 5000)); await refreshFriends() }

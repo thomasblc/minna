@@ -24,6 +24,21 @@ useSockets({ tls, net })
 
 const any = z.object({}).catchall(z.unknown())
 
+// Time each IMAP step of one mail read (ms, numbers only): open = TCP + TLS + greeting, login =
+// LOGIN + CAPABILITY. The steps are wrapped on the class for that request only; one read at a time.
+const STEPS = ['open', 'login', 'list', 'select', 'search', 'fetch']
+const original = Object.fromEntries(STEPS.map((s) => [s, Imap.prototype[s]]))
+function timed () {
+  const t0 = Date.now(); const out = Object.fromEntries(STEPS.map((s) => [s, 0]))
+  for (const s of STEPS) {
+    Imap.prototype[s] = async function (...a) { const t = Date.now(); try { return await original[s].apply(this, a) } finally { out[s] += Date.now() - t } }
+  }
+  return {
+    done () { const total = Date.now() - t0; return { ...out, other: total - STEPS.reduce((n, s) => n + out[s], 0), total } },
+    stop () { for (const s of STEPS) Imap.prototype[s] = original[s] }
+  }
+}
+
 // ---- The wallet (Tether's WDK), test network only ---------------------------------------------------
 // The recovery phrase lives in the app's vault (Android Keystore, opened only by the user's fingerprint,
 // face or screen lock); each signing request brings it. Only Sepolia (Ethereum's test network,
@@ -190,7 +205,7 @@ export default definePlugin({
         return json({ conf })
       }
     }),
-    mailRead: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => json({ mails: await account(req).read(req.query || {}) }) }),
+    mailRead: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const t = timed(); try { const mails = await account(req).read(req.query || {}); return json({ mails, timing: t.done() }) } finally { t.stop() } } }),
     friendsStart: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const f = startFriends(req); const out = { publicKey: f.publicKey, friends: f.list(), ...(created ? { created } : {}) }; created = null; return out } }),
     friendsList: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => ({ friends: need().list(), notes: notes.splice(0), asks: asks.splice(0), contactRequests: contactReqs.splice(0), openInvites: need().openInvites() }) }),
     friendsInvite: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ code: await need().invite(req.name ? String(req.name) : null) }) }),
