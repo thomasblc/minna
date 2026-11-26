@@ -127,7 +127,7 @@ Everything runs on the device unless listed here.
 | huggingface.co | file requests at a pinned commit | first model download |
 | ethereum-sepolia-rpc.publicnode.com | wallet address, signed transactions | wallet balance, testnet sends |
 | api.candide.dev (public bundler and paymaster) | signed user operations | gasless testnet sends (fees in USD₮) |
-| user's mail provider (IMAP/SMTP) | mail credentials, mail | read_emails, send_email |
+| user's mail provider (IMAP/SMTP) | mail credentials, mail | read_emails (inbox, and the Sent box found by IMAP special-use \Sent only when the user asks what they sent), send_email |
 | Hyperswarm DHT and friends' devices | device public key, `free_busy`, `note` | friend features |
 | Messages, WhatsApp, Maps (on device) | the confirmed message, the route | sends, directions |
 
