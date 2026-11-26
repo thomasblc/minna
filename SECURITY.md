@@ -18,7 +18,7 @@ paste a secret, a recovery phrase or a log with personal content into a report.
 | Actions taken for the user | sends (SMS, WhatsApp, mail), calendar writes, contact saves, payments | a wrong action cannot be taken back |
 | Wallet recovery phrase | Android: Keystore-wrapped vault opened by biometrics | controls funds (testnet only today) |
 | Mail password | Mac: Electron safeStorage. Phone: SecureStore, `WHEN_UNLOCKED_THIS_DEVICE_ONLY` | access to the user's mailbox |
-| P2P identity key | Mac: `out/` JSON, mode 0600. Android: Keystore (AES-GCM). iPhone: worker folder JSON | lets someone speak as this device to friends |
+| P2P identity key | Mac: `out/` JSON, mode 0600. Android: Keystore (AES-GCM). iPhone: Keychain, this device only | lets someone speak as this device to friends |
 | Android release signing key | `~/.config/jarvis-signing` on the build Mac, mode 600 | lets someone ship an update that replaces Jarvis |
 | Model files | `~/.qvac/models`, phone app storage | a malicious GGUF targets the parser |
 
@@ -89,7 +89,9 @@ Hugging Face URL, its size and its SHA-256. The file is checked before every loa
 the phone. A wrong hash is refused. A file that cannot be hashed is refused, never deleted.
 All files are GGUF (no pickle).
 
-**P2P.** Ed25519 identity per device. On Android it lives in the Keystore: a read error turns friend
+**P2P.** Ed25519 identity per device. On Android it lives in the Keystore, on the iPhone in the
+Keychain (this device only, readable after the first unlock), moved there from `identity.json` at
+first launch: a read error turns friend
 features off instead of making a new identity, and Settings > Reset key comes after a warning. Connections from keys that are not friends are refused. Two
 message types only (`free_busy`, `note`). Free text that answers "when" passes a word allowlist, so a
 code read from an SMS cannot leave.
@@ -159,10 +161,8 @@ Planned in phase 1 or 2:
   stays in React state after creation. Fix: keep it in native code or the worker, send a sign
   request. Required before any mainnet use.
 - **iOS wallet vault** is not built (no Keychain code).
-- **Secrets at rest.** The P2P key is plain JSON on the Mac (mode 0600) and on the iPhone (Keychain
-  version in progress on iOS). iOS app state is in UserDefaults. The migration from the
-  old Android `identity.json` was reviewed but not yet run on a device. Fix: Keychain, file
-  protection classes, Mac data out of the source folder.
+- **Secrets at rest.** The P2P key is plain JSON on the Mac (mode 0600). iOS app state is in
+  UserDefaults. Fix: Keychain, file protection classes, Mac data out of the source folder.
 - **Model swap between check and load** by a same-user attacker. Accepted for the prototype.
 - **Play policy.** SMS permissions and the Accessibility send need a decision per distribution channel.
 - **P2P.** No invite expiry, no remove friend, no size or rate limits.
