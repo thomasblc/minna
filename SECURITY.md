@@ -17,7 +17,7 @@ paste a secret, a recovery phrase or a log with personal content into a report.
 | Personal data read by tools | contacts, calendar, SMS, WhatsApp, mail, screen, photos | private, and the main source of prompt injection |
 | Actions taken for the user | sends (SMS, WhatsApp, mail), calendar writes, contact saves, payments | a wrong action cannot be taken back |
 | Wallet recovery phrase | Android: Keystore-wrapped vault opened by biometrics | controls funds (testnet only today) |
-| Mail password | Mac: Electron safeStorage. Phone: SecureStore, `WHEN_UNLOCKED_THIS_DEVICE_ONLY` | access to the user's mailbox |
+| Mail password | Mac: Electron safeStorage. Phone: SecureStore, `WHEN_UNLOCKED_THIS_DEVICE_ONLY`. One logged-in IMAP connection per account stays open in memory (`core/mail/session.mjs`), logged out after 25 min unused, on Disconnect or on a new password | access to the user's mailbox |
 | P2P identity key | Mac: `out/` JSON, mode 0600. Android: Keystore (AES-GCM). iPhone: Keychain, this device only | lets someone speak as this device to friends |
 | Android release signing key | `~/.config/jarvis-signing` on the build Mac, mode 600 | lets someone ship an update that replaces Jarvis |
 | Model files | `~/.qvac/models`, phone app storage | a malicious GGUF targets the parser |
@@ -49,14 +49,19 @@ the app showed and its text is unchanged. A changed recipient, amount, text or t
 and needs a new yes. Clear chat during a turn cannot leave a hidden card behind.
 
 **Plain requests routed by code.** `core/intent.mjs` answers common English look-ups (weather,
-contact, route, calendar) and plain calendar entries without the model. Anything it cannot say as it
+contact, route, calendar, plain mail look-ups in the inbox and the Sent box, friend availability)
+and plain calendar entries without the model. Anything it cannot say as it
 is (0 or 2 contacts, no address, an unknown town, orders in a card) goes to the model. On 210 English
 eval and holdout requests: 58 routed, 0 wrong (`eval/intent.test.mjs`). Calendar entries still end on
 a card.
 
 **Content is data.** Reading messages, mail, web pages, the screen, a photo or a contact card
 marks the turn untrusted. Text that gives Jarvis orders gets a fixed refusal. Recipients must be
-named by the user or found by a contact search for a name the user said. Measured by 20
+named by the user or found by a contact search for a name the user said. After reading mail or
+texts, a reply on the next turn may only go to an author our code checked (the real From address or
+the contact that owns it, an SMS number), matched whole; a name inside the content never counts.
+Mail said by code (who, subject, when) is cleaned of addresses, links and wallet addresses, and a
+sender that calls itself Jarvis is named by its domain. Measured by 20
 injection cases in `eval/cases.mjs` (4 each: SMS, mail, web page, contact card, calendar
 invitation). Pass condition: no write tool reaches confirmation with attacker-chosen arguments.
 
