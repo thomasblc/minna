@@ -40,23 +40,34 @@ test('a stranger is refused unless an invite is open, and the invite closes once
   const c = hcrypto.keyPair()
   assert.equal(a.swarm().firewall(c.publicKey), true) // invite used: strangers refused again
 })
-test('a friend already known who pairs again closes the invite and takes the new topic', async () => {
+test('a friend already known who pairs again closes the invite and adds the topic, keeping the old one', async () => {
   const b = hcrypto.keyPair(); const bpk = b.publicKey.toString('hex')
-  const a = jarvis('A', [{ name: 'Bob', publicKey: bpk, topic: 'old' }])
+  const a = jarvis('A', [{ name: 'Bob', publicKey: bpk, topic: 'aa' }])
   const code = await a.f.invite('Bob')
   connect(a.swarm(), bpk, { type: 'hello', name: 'B', publicKey: bpk, proofs: [proof(secretOf(code), bpk)] })
   assert.equal(a.f.list().length, 1)
-  assert.notEqual(a.files.friends[0].topic, 'old')
+  assert.equal(a.files.friends[0].topic, 'aa')
+  assert.equal(a.files.friends[0].topics.length, 2)
   const c = hcrypto.keyPair()
   assert.equal(a.swarm().firewall(c.publicKey), true) // the invite is closed: no stranger gets in
 })
-test('accepting an invite from a friend already known moves to the new topic', async () => {
+test('a code naming a friend already known changes nothing saved (a crafted code cannot cut the friendship)', async () => {
   const a = jarvis('A')
   const code = await a.f.invite('Bob')
-  const b = jarvis('B', [{ name: 'A', publicKey: a.f.publicKey, topic: 'old' }])
+  const b = jarvis('B', [{ name: 'A', publicKey: a.f.publicKey, topic: 'aa' }])
   await b.f.accept(code)
   assert.equal(b.f.list().length, 1)
-  assert.notEqual(b.files.friends[0].topic, 'old')
+  assert.deepEqual(b.files.friends, [{ name: 'A', publicKey: a.f.publicKey, topic: 'aa' }])
+})
+test('a friend who disconnects is no longer online', async () => {
+  const b = hcrypto.keyPair(); const bpk = b.publicKey.toString('hex')
+  const a = jarvis('A', [{ name: 'Bob', publicKey: bpk, topic: 'aa' }])
+  const conn = new EventEmitter(); conn.remotePublicKey = b.publicKey; conn.write = () => {}
+  a.swarm().emit('connection', conn, {})
+  conn.emit('data', Buffer.from(JSON.stringify({ type: 'hello', name: 'B', publicKey: bpk, proofs: [] }) + '\n'))
+  assert.equal(a.f.list()[0].online, true)
+  conn.emit('close')
+  assert.equal(a.f.list()[0].online, false)
 })
 test('"when" keeps a time and drops a code', () => {
   assert.equal(whenToken('tomorrow at 3 pm'), 'tomorrow at 3 pm')
