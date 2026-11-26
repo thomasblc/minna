@@ -232,8 +232,6 @@ const mailBox = {
   async disconnect () { setState('mail.conf', null); this.conf = null; await bare.mailClose().catch(() => {}); await SecureStore.deleteItemAsync('mail.password', SECURE).catch(() => {}) }
 }
 
-// Tools whose results are written by others (emails, texts, web pages, the screen, a photo's text).
-const CONTENT_TOOLS = new Set(['read_emails', 'read_messages', 'web_search', 'look_at_screen', 'look_at_photo'])
 // When this JS started: the FRIENDS online lines say how long after launch a friend connected.
 const BOOT_AT = Date.now()
 // Friends' Jarvis over Hyperswarm, in the Bare worker. Identity and friends in Documents/p2p.
@@ -798,9 +796,9 @@ export default function App () {
     if (r.pending) { const s = seal(r.pending); shown.current.set(s.action.sealId, s.text); r = { ...r, pending: s.action } }
     patchLast((x) => ({ ...x, text: r.pending ? '' : overCards(r.reply, x.cards, langOf(text)), pending: r.pending || null, ms }))
     if (!quiet) pendingRef.current = r.pending ? { action: r.pending, at: Date.now() } : null
-    // fromContent: the answer came from something others wrote (core/agent.mjs keeps it out of the
-    // words that may name a recipient in the next turn).
-    if (generation === cleared.current) history.current.push({ role: 'user', content: text }, { role: 'assistant', content: r.reply, fromContent: (r.calls || []).some((c) => CONTENT_TOOLS.has(c.name)) })
+    // fromContent / people: the answer came from something others wrote; only who wrote it may name a
+    // recipient in the next turn (core/agent.mjs).
+    if (generation === cleared.current) history.current.push({ role: 'user', content: text }, { role: 'assistant', content: r.reply, fromContent: !!r.fromContent, people: r.people || [] })
     setPhoto(null); ctx.current.photo = null; ctx.current.photoUri = null
     setBusy(false)
     const said = r.pending ? `waits for yes: ${r.pending.app || 'sms'}${contentOn() ? ` to ${r.pending.app === 'wallet' ? 'an address' : r.pending.to}` : ''}` : (r.calls || []).some((c) => PRIVATE.has(c.name)) ? `(${String(r.reply).length} chars)` : hide(JSON.stringify(String(r.reply).slice(0, 160)))

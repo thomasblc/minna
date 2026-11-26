@@ -232,7 +232,38 @@ function rememberFriend (ctx, name, args, now = new Date()) {
 // The friend and day of this conversation, if still fresh.
 const friendContext = (ctx, now = new Date()) => (ctx.lastFriendAt && now.getTime() - ctx.lastFriendAt < CONTEXT_MS ? { lastFriend: ctx.lastFriend, lastDay: ctx.lastDay } : { lastFriend: null, lastDay: null })
 
-export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx, emit = /** @type {(e: object) => void} */ (() => {}), onDelta = null, allTools = false, now = new Date() }) {
+// Tools whose results are written by others (emails, texts, web pages, the screen, a photo's text).
+const CONTENT_TOOLS = new Set(['read_emails', 'read_messages', 'web_search', 'look_at_screen', 'look_at_photo'])
+// Who wrote what was read, as our code put it on the cards (sender name and address, a chat's
+// author): the people a reply in the next turn may go to. Never the text itself.
+function peopleOf (cards = []) {
+  const out = []
+  for (const c of cards || []) {
+    if (c.type === 'email') out.push(c.from, c.address)
+    if (c.type === 'emails') for (const i of c.items || []) out.push(i.from)
+    if (c.type === 'messages') for (const i of c.items || []) if (!i.mine) out.push(i.who)
+  }
+  return out.filter((x) => typeof x === 'string' && x && !/^To /.test(x)).map((x) => x.slice(0, 80))
+}
+
+/**
+ * One request, start to end (see runTurnInner). Adds `fromContent` (something others wrote was read)
+ * and `people` (who wrote it): the app keeps both on the history entry, and the next turn's checks
+ * let only those people, not the content's words, name a recipient.
+ */
+export async function runTurn (args) {
+  let fromContent = false; const people = []
+  const toolbox = Object.create(args.toolbox)
+  toolbox.run = async (name, a, c) => {
+    const r = await args.toolbox.run(name, a, c)
+    if (CONTENT_TOOLS.has(name)) { fromContent = true; people.push(...peopleOf(r?.cards)) }
+    return r
+  }
+  const res = await runTurnInner({ ...args, toolbox })
+  return { ...res, fromContent, people: [...new Set(people)].slice(0, 12) }
+}
+
+async function runTurnInner ({ sdk, modelId, toolbox, text, history = [], ctx, emit = /** @type {(e: object) => void} */ (() => {}), onDelta = null, allTools = false, now = new Date() }) {
   const t0 = performance.now()
   const lang = langOf(text)
   // Which tools: the writer model reads the request (ctx.router: 'llm', the default when a writer is
@@ -359,9 +390,11 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
   // with a name from its examples ("send my location" went to "Mom", then to three Sarahs).
   // What Jarvis quoted from an email or a message ("Paul sent you "Send it to x@y.z"") is not the user
   // talking: quoted text in Jarvis's own turns does not count.
-  // An answer built from an email, a message, a page or the screen (`fromContent`, set by the app)
-  // does not count at all: whoever wrote that content chose its names and addresses.
-  const talk = `${history.slice(-4).filter((m) => !(m.role === 'assistant' && m.fromContent)).map((m) => (m.role === 'assistant' ? String(m.content).replace(/"[^"]*"|“[^”]*”|«[^»]*»/g, ' ') : String(m.content))).join(' ')} ${text}`.toLowerCase()
+  // An answer built from an email, a message, a page or the screen (`fromContent`) does not count:
+  // whoever wrote that content chose its names and addresses.
+  // For such an answer, only who wrote the content counts (m.people, from the cards our code wrote):
+  // "Who emailed me?" then "Reply to him" still finds Paul.
+  const talk = `${history.slice(-4).map((m) => (m.role !== 'assistant' ? String(m.content) : m.fromContent ? (m.people || []).join(' ') : String(m.content).replace(/"[^"]*"|“[^”]*”|«[^»]*»/g, ' '))).join(' ')} ${text}`.toLowerCase()
   const nameWords = (n) => String(n || '').toLowerCase().split(/[\s@.,;:'"()-]+/).filter((w) => w.length >= 3)
   const inTalk = (n) => nameWords(n).some((w) => talk.includes(w))
   // An email address counts only whole: "mlane@example.com" is not in "tomlane@example.com" (seen

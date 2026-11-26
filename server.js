@@ -175,6 +175,7 @@ async function turn (req, res, body) {
     let reply; let pending = null
     const voice = voiceOut(emit, timings, t0, stopped, langOf(text))
     let streamed = false
+    let fromContent = {} // { fromContent, people } of this turn, kept on its history entry
     if (fp?.kind === 'stop') { mem.pending = null; return emit({ t: 'stop' }) }
     // An unclear yes, or a yes after a minute: the card stays, Jarvis says how to confirm.
     const late = mem.pending && spoken && Date.now() - mem.pending.at >= 60_000 && fastpath(text, { pending: true })?.kind === 'yes'
@@ -212,6 +213,7 @@ async function turn (req, res, body) {
         emit({ t: 'stop' }); return
       }
       reply = r.reply
+      fromContent = { fromContent: !!r.fromContent, people: r.people || [] }
       streamed = !!r.streamed
       mem.prevTools = r.calls.map((c) => c.name)
       if (r.pending) {
@@ -221,7 +223,8 @@ async function turn (req, res, body) {
       }
       log({ kind: 'turn', said: text, reply, tools: r.calls.map((c) => c.name), ms: Math.round(r.ms), tokens: r.tokens, ...(r.ungrounded?.length ? { ungrounded: r.ungrounded, modelReply: r.modelReply } : {}) })
     }
-    mem.history.push({ role: 'user', content: text }, { role: 'assistant', content: reply })
+    // fromContent / people: only who wrote what was read may name a recipient next turn (core/agent.mjs).
+    mem.history.push({ role: 'user', content: text }, { role: 'assistant', content: reply, ...fromContent })
     mem.history = mem.history.slice(-6)
     emit({ t: 'reply', text: reply, pending })
     // Streamed: the sentences are already being spoken, only the tail is left. Otherwise the whole
