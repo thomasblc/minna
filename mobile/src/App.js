@@ -17,6 +17,7 @@ import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from '
 import * as sdk from '@qvac/sdk'
 import { runTurn, primePrefix } from '../../core/agent.mjs'
 import { seal, sameAsShown } from '../../core/seal.mjs'
+import { weather } from '../../core/web.mjs'
 import { langOf } from '../../core/lang.mjs'
 import { fastpath, fastAnswer } from '../../core/fastpath.mjs'
 import { buildIcs, newUid, inviteText } from '../../core/invite.mjs'
@@ -235,12 +236,14 @@ const friendsBox = {
   // A kept identity that cannot be read stops friends (an error), never makes a new one: a new identity
   // would end every pairing for good.
   async identity () {
+    if (this.forceNew) return null // the user chose Reset identity: a new one replaces the unreadable one
     let kept
-    try { kept = await p2pIdentityLoad() } catch { throw new Error('The friends identity on this phone could not be read, so friends are off.') }
+    try { kept = await p2pIdentityLoad() } catch { this.identityError = true; throw new Error('The friends identity on this phone could not be read, so friends are off.') }
     if (kept === undefined) return undefined
     if (kept) {
       let id = null; try { id = JSON.parse(kept) } catch {}
       if (id?.secretKey && id?.publicKey) return id
+      this.identityError = true
       throw new Error('The friends identity on this phone is damaged, so friends are off.')
     }
     // An identity made before (in the p2p folder) moves into the Keystore, then the file goes.
@@ -260,6 +263,9 @@ const friendsBox = {
   // identity and make two.
   start () {
     if (this.started) return Promise.resolve()
+    // A new identity that could not be kept: friends stay off for this session (a retry would run
+    // on that unsaved identity, gone at the next launch).
+    if (this.failed) return Promise.reject(new Error('The friends identity could not be kept on this phone, so friends are off.'))
     this.starting ??= this.startNow().finally(() => { this.starting = null })
     return this.starting
   },
@@ -269,15 +275,22 @@ const friendsBox = {
     this.kept = identity
     const r = await bare.friendsStart(this.dir(), getState('me.name', 'Me'), await this.busy(), identity)
     if (r.created) {
-      const err = await p2pIdentitySave(JSON.stringify(r.created)).catch((e) => String(e?.message || e))
+      const err = await p2pIdentitySave(JSON.stringify(r.created), { replace: !!this.forceNew }).catch((e) => String(e?.message || e))
+      this.forceNew = false
       log(err ? `FRIENDS new identity not kept: ${err}` : 'FRIENDS new identity kept in the Keystore')
       // Not kept: friends made now would be lost at the next launch. Friends stay off instead.
-      if (err) throw new Error('The friends identity could not be kept on this phone, so friends are off.')
+      if (err) { this.failed = true; throw new Error('The friends identity could not be kept on this phone, so friends are off.') }
       this.kept = r.created
     }
     this.started = true
     this.publicKey = r.publicKey
     log(`FRIENDS started, ${r.friends.length} friend(s)${identity !== undefined ? ', identity from the Keystore' : ''}`)
+  },
+  /** Settings, after a warning: a new identity replaces one that cannot be read. Every pairing ends. */
+  resetIdentity () {
+    if (!this.identityError) return Promise.reject(new Error('The friends identity is fine.'))
+    this.identityError = false; this.failed = false; this.forceNew = true
+    return this.start()
   },
   /** The calendar changed (or an hour passed): the friends' answers follow it. */
   async refreshBusy () { if (this.started) await bare.friendsStart(this.dir(), getState('me.name', 'Me'), await this.busy(), this.kept).catch(() => {}) },
@@ -354,6 +367,7 @@ export default function App () {
   useEffect(() => { secureScreen(!!wallet.phrase || wallet.restore != null) }, [wallet.phrase, wallet.restore])
   const [friendList, setFriendList] = useState([])
   const [friendCode, setFriendCode] = useState(null) // { mine?, input?, busy, error }
+  const [friendIdBroken, setFriendIdBroken] = useState(false) // the identity cannot be read: friends are off
   async function refreshFriends () {
     try {
       const l = await friendsBox.list()
@@ -488,6 +502,8 @@ export default function App () {
       // Where the phone is goes into the system prompt (the town): known before the first priming,
       // it does not force a second one at the first question (16 s on the Seeker).
       await locateQuietly(ctx.current)
+      // The forecast for here, fetched now: "what's the weather" then answers with no network wait.
+      if (ctx.current.location) weather({ city: '' }, ctx.current).catch(() => {})
       // The system prompt and tools, read once now instead of at every request (about 10 s each).
       await prime('en')
       const only = arg('features', '')
@@ -502,7 +518,7 @@ export default function App () {
       if (FEATURES.images.hidden) { /* no SDXS on this platform */ } else if ((!only || only.includes('images')) && !getState('images.compiled')) { if (await prepare('images')) setState('images.compiled', true) }
       else if (!only || only.includes('images')) setStandby('images')
       log(`PROFILE ${PROFILE}`)
-      if (getState('friends.count', 0) > 0) friendsBox.start().then(refreshFriends).catch((e) => log(`FRIENDS start failed ${e?.message || e}`))
+      if (getState('friends.count', 0) > 0) friendsBox.start().then(refreshFriends).catch((e) => { log(`FRIENDS start failed ${e?.message || e}`); setFriendIdBroken(!!friendsBox.identityError) })
       if (args.includes('--probe') && !globalThis.__jarvisProbed) { globalThis.__jarvisProbed = true; probe() }
     })()
   }, [])
@@ -1360,6 +1376,20 @@ export default function App () {
               )
             : null}
           <Text style={s.h3}>Friends</Text>
+          {friendIdBroken
+            ? (
+              <View style={[s.row, { gap: 8 }]}>
+                <Text style={[s.muted, { flex: 1 }]}>Friends are off: their key on this phone cannot be read.</Text>
+                <Pressable
+                  accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]}
+                  onPress={() => Alert.alert('Reset friends key?', 'Every friend has to add you again with a new code.', [
+                    { text: 'Keep', style: 'cancel' },
+                    { text: 'Reset', style: 'destructive', onPress: () => friendsBox.resetIdentity().then(() => { setFriendIdBroken(false); refreshFriends() }).catch((e) => { log(`FRIENDS reset failed ${e?.message || e}`); setFriendIdBroken(!!friendsBox.identityError) }) }
+                  ])}
+                ><Text style={s.btnSmallText}>Reset key</Text></Pressable>
+              </View>
+              )
+            : null}
           {friendList.map((f) => (
             <View key={f.name} style={s.row}><Text style={[s.rowTitle, { flex: 1 }]}>{f.name}</Text><Text style={s.muted}>{f.online ? 'Online' : 'Offline'}</Text></View>
           ))}

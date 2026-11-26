@@ -15,7 +15,19 @@ async function getJson (url, opts = {}) {
 
 // ---- weather: Open-Meteo (no key; free for non-commercial use) -------------------------------------
 const WMO = { 0: 'clear sky', 1: 'mostly clear', 2: 'partly cloudy', 3: 'overcast', 45: 'fog', 48: 'freezing fog', 51: 'light drizzle', 53: 'drizzle', 55: 'heavy drizzle', 61: 'light rain', 63: 'rain', 65: 'heavy rain', 66: 'freezing rain', 67: 'heavy freezing rain', 71: 'light snow', 73: 'snow', 75: 'heavy snow', 77: 'snow grains', 80: 'light showers', 81: 'showers', 82: 'heavy showers', 85: 'snow showers', 86: 'heavy snow showers', 95: 'thunderstorm', 96: 'thunderstorm with hail', 99: 'thunderstorm with heavy hail' }
+// A town looked up once per session, a forecast reused for 15 minutes (Open-Meteo updates hourly):
+// "weather here" right after launch, or asked twice, answers with no network wait.
+const places = new Map()
+const forecasts = new Map()
+const FRESH_MS = 15 * 60e3
 async function geocode (name) {
+  const k = String(name).trim().toLowerCase()
+  if (places.has(k)) return places.get(k)
+  const p = await geocodeNow(name)
+  if (p) places.set(k, p)
+  return p
+}
+async function geocodeNow (name) {
   const j = await getJson(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=1&language=en&format=json`)
   const g = j.results?.[0]
   if (!g) return null
@@ -30,7 +42,10 @@ export async function weather ({ city, date }, ctx) {
   else if (ctx.location) place = { lat: ctx.location.lat, lon: ctx.location.lon, label: (ctx.place && townOf(ctx.place)) || 'where you are' }
   else if (ctx.homeCity) place = await geocode(ctx.homeCity)
   if (!place) return { text: city ? `No place called "${city}" was found.` : 'The location is not available. Ask the user which city.' }
-  const j = await getJson(`https://api.open-meteo.com/v1/forecast?latitude=${place.lat}&longitude=${place.lon}&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=16`)
+  const fk = `${place.lat.toFixed(2)},${place.lon.toFixed(2)}`
+  const hit = forecasts.get(fk)
+  const j = hit && Date.now() - hit.at < FRESH_MS ? hit.j : await getJson(`https://api.open-meteo.com/v1/forecast?latitude=${place.lat}&longitude=${place.lon}&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=16`)
+  if (!hit || hit.j !== j) forecasts.set(fk, { at: Date.now(), j })
   const days = j.daily?.time || []
   const want = /^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) ? date : days[0]
   const i = days.indexOf(want)
