@@ -324,6 +324,9 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       // swarm's ban on that key (from our firewall refusing it) is lifted.
       blocked.delete(k); swarm.peers?.get?.(k)?.ban?.(false)
       pendingAccepts.push(s)
+      // Only the last few: every proof rides in each hello, and a hello must stay under the 4 KB a
+      // stranger may send.
+      if (pendingAccepts.length > 8) pendingAccepts.splice(0, pendingAccepts.length - 8)
       peers.get(k)?.send({ type: 'hello', name, publicKey: id.publicKey, proofs: [proofOf(s, id.publicKey)], iproofs: [...invites.keys()].map((x) => proofOf(x, id.publicKey)) })
       swarm.join(topicOf(s), { server: true, client: true })
       await swarm.flush().catch(() => {})
