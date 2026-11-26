@@ -95,7 +95,11 @@ export async function sentBox (m, e) {
 }
 
 /** Opens the connection now (the app calls this at launch, once an account is set). */
-export const warm = (opts, timing = null) => withSession(opts, async () => true, timing)
+// An open connection is checked with a NOOP (a dead one is then replaced); a new one needs nothing more.
+export function warm (opts, timing = null) {
+  const t = timing || {}
+  return withSession(opts, async (m) => { if (t.reused) await m.noop(); return true }, t)
+}
 
 /** Logs out of every account (mail disconnected, or the app going away). */
 export function closeAll () { for (const e of [...pool.values()]) drop(e) }

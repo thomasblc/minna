@@ -133,10 +133,12 @@ export class Imap {
    * { uid, seen, date, raw } for each UID. `bytes`: the first bytes of the whole message. With
    * `{ text }` instead: the headers Jarvis reads, then the first `text` bytes of the body, which is
    * far less than a whole message (Gmail's headers alone are often 5 KB; an HTML mail is 50 KB+).
+   * @param {number[]} uids
+   * @param {number | { text: number }} [bytes]
    */
   async fetch (uids, bytes = 65536) {
     if (!uids.length) return []
-    const part = typeof bytes === 'object'
+    const part = typeof bytes === 'object' && bytes
       ? `BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MIME-VERSION CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.${Math.max(256, Number(bytes.text) || 4096)}>`
       : `BODY.PEEK[]<0.${bytes}>`
     const r = await this.cmd(`UID FETCH ${uids.join(',')} (UID FLAGS INTERNALDATE ${part})`)

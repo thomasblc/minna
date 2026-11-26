@@ -214,6 +214,14 @@ const mailBox = {
     }
   },
   async send (mail) { await startBare(); return bare.mailSend(this.conf, await this.password(), mail) },
+  // Opens (or checks) the IMAP connection before the first question; never throws. Numbers only.
+  async warm (why) {
+    try {
+      await startBare()
+      const r = await bare.mailWarm(this.conf, await this.password())
+      log(`MAIL warm (${why}) ${r?.ok ? 'ready' : 'failed'} ${JSON.stringify(r?.timing || {})}`)
+    } catch (e) { log(`MAIL warm (${why}) failed (${e?.name || 'Error'})`) }
+  },
   async connect (address, password) {
     await startBare()
     const { conf } = await bare.mailConnect(address, password)
@@ -221,9 +229,11 @@ const mailBox = {
     setState('mail.conf', conf); this.conf = conf
     return conf
   },
-  async disconnect () { setState('mail.conf', null); this.conf = null; await SecureStore.deleteItemAsync('mail.password', SECURE).catch(() => {}) }
+  async disconnect () { setState('mail.conf', null); this.conf = null; await bare.mailClose().catch(() => {}); await SecureStore.deleteItemAsync('mail.password', SECURE).catch(() => {}) }
 }
 
+// When this JS started: the FRIENDS online lines say how long after launch a friend connected.
+const BOOT_AT = Date.now()
 // Friends' Jarvis over Hyperswarm, in the Bare worker. Identity and friends in Documents/p2p.
 const friendsBox = {
   started: false,
@@ -429,11 +439,38 @@ export default function App () {
       const key = JSON.stringify(l.friends.map((f) => [f.name, f.online, f.near, f.met]))
       if (key === lastFriends.current) return
       lastFriends.current = key
+      const on = l.friends.filter((f) => f.online).length
+      if (on !== onlineCount.current) { onlineCount.current = on; log(`FRIENDS online ${on} of ${l.friends.length}, ${Date.now() - BOOT_AT} ms after launch`) }
       setFriendList(l.friends); setState('friends.count', l.friends.length); setState('friends.names', l.friends.map((f) => f.name).filter(Boolean)); ctx.current.tools = toolsNow(); ctx.current.friends = getState('friends.names', [])
     } catch {}
   }
-  // Every 4 s while friends are on: a friend's question shows in the chat within seconds.
-  useEffect(() => { const t = setInterval(() => { if (friendsBox.started) refreshFriends() }, 4000); return () => clearInterval(t) }, [])
+  // Every 4 s while friends are on: a friend's question shows in the chat within seconds. Every second
+  // in the first 90 s after launch or a return to the screen while a friend is still offline: the
+  // chip turns online as soon as the friend connects (one small worker call, no write if unchanged).
+  const onlineCount = useRef(-1)
+  const fastUntil = useRef(Date.now() + 90e3)
+  useEffect(() => {
+    let n = 0
+    const t = setInterval(() => {
+      n++
+      if (!friendsBox.started) return
+      const fast = Date.now() < fastUntil.current && onlineCount.current < getState('friends.count', 0)
+      if (fast || n % 4 === 0) refreshFriends()
+    }, 1000)
+    // Back on screen: friends who are away are dialed again (a phone asleep may have lost them), and
+    // the mail connection is checked, so the next question does not wait on a dead one.
+    // Android leaves the screen for a fraction of a second during some requests: only a real absence counts.
+    let awayAt = 0
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'background') { awayAt = Date.now(); return }
+      if (st !== 'active' || !awayAt || Date.now() - awayAt < 20e3) return
+      awayAt = 0
+      fastUntil.current = Date.now() + 90e3
+      if (friendsBox.started) bare.friendsWake().then((r) => { if (r?.away) log(`FRIENDS wake: ${r.away} away, dialing again`) }).catch(() => {})
+      if (mailBox.conf) mailBox.warm('resume')
+    })
+    return () => { clearInterval(t); sub.remove() }
+  }, [])
   // A friend's Jarvis asked whether this user is free: a quiet line in the chat. The time and the
   // answer only (both from our own code: the allowlisted "when" and our busy slots), never in the log.
   useEffect(() => {
@@ -594,6 +631,10 @@ export default function App () {
       if (!getState('corestore.cleaned')) {
         try { const cs = new Directory(Paths.document, '.qvac/registry-corestore'); if (cs.exists) { cs.delete(); log('CLEAN registry-corestore') } setState('corestore.cleaned', true) } catch (e) { log(`CLEAN corestore failed ${e?.message || e}`) }
       }
+      // Friends and the mail connection start now, beside the model load (the worker is light): a
+      // friend was seen online about 35 s after launch when this waited for every model.
+      if (getState('friends.count', 0) > 0) friendsBox.start().then(refreshFriends).catch((e) => { log(`FRIENDS start failed ${e?.message || e}`); showFriendsOff() })
+      if (mailBox.conf) mailBox.warm('launch')
       await load('brain')
       // Where the phone is goes into the system prompt (the town): known before the first priming,
       // it does not force a second one at the first question (16 s on the Seeker).
@@ -614,7 +655,6 @@ export default function App () {
       if (FEATURES.images.hidden) { /* no SDXS on this platform */ } else if ((!only || only.includes('images')) && !getState('images.compiled')) { if (await prepare('images')) setState('images.compiled', true) }
       else if (!only || only.includes('images')) setStandby('images')
       log(`PROFILE ${PROFILE}`)
-      if (getState('friends.count', 0) > 0) friendsBox.start().then(refreshFriends).catch((e) => { log(`FRIENDS start failed ${e?.message || e}`); showFriendsOff() })
       if (args.includes('--probe') && !globalThis.__jarvisProbed) { globalThis.__jarvisProbed = true; probe() }
       if ((arg('demo-say', '') || arg('demo-script', '')) && !globalThis.__jarvisDemo) { globalThis.__jarvisDemo = true; demoSay() }
     })()

@@ -10,6 +10,7 @@ import { TextDecoder as BareTextDecoder } from 'bare-encoding'
 import { useSockets } from '../../../core/mail/sockets.mjs'
 import { createMailAccount, lookup } from '../../../core/mail/account.mjs'
 import { Imap } from '../../../core/mail/imap.mjs'
+import { closeAll as mailCloseAll } from '../../../core/mail/session.mjs'
 import crypto from 'bare-crypto'
 import fs from 'bare-fs'
 import Hyperswarm from 'hyperswarm'
@@ -108,7 +109,8 @@ const json = (v) => JSON.parse(JSON.stringify(v)) // Dates to strings: replies m
 // The account lives in the app (the password in the iOS Keychain); each request brings it.
 function account ({ conf, password }) {
   const store = { load: () => ({ ...conf, secret: { plain: password } }), save: () => {}, clear: () => {} }
-  return createMailAccount({ store })
+  // reuse: one IMAP connection per account stays open in this worker (memory only, core/mail/session.mjs).
+  return createMailAccount({ store, reuse: true })
 }
 
 // Friends' Jarvis, peer to peer. One swarm for the life of the worker; identity and friends are
@@ -197,6 +199,12 @@ export default definePlugin({
     friendsRemove: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ removed: await need().removeFriend(String(req.publicKey || '')) }) }),
     friendsAccept: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ friend: await need().accept(String(req.code), req.name ? String(req.name) : null) }) }),
     friendsAsk: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => json(await need().ask(String(req.friend), String(req.intent), req.payload || {}, Number(req.ms) || 8000)) }),
+    // The app is back on screen: friends who are away are looked up and dialed again.
+    friendsWake: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => ({ away: friends ? friends.wake() : 0 }) }),
+    // The mail connection opened ahead of the first question (at launch, once an account is set).
+    mailWarm: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const timing = {}; const ok = await account(req).warm(timing); return json({ ok, timing }) } }),
+    // Mail disconnected in Settings: the open connection logs out and its password leaves memory.
+    mailClose: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => { mailCloseAll(); return { ok: true } } }),
     mailSend: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => json(await account(req).send(req.mail)) }),
     ...walletHandlers
   }
