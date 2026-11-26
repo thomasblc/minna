@@ -1341,6 +1341,20 @@ export default function App () {
           const now = (await friendsBox.list()).friends.some((f) => f.name === name && f.online)
           if (now !== was) { log(`FRIENDS watch ${now ? 'online' : 'offline'} at ${Date.now()}`); was = now }
         }
+        // --friends-ping=<seconds>: a free_busy ask (1.5 s timeout) every 2 s while not answered, every 10 s
+        // while answered (the friend rate-limits asks); logs each change between answered and not answered,
+        // with epoch ms, so "the other phone relaunched -> first answer" is measured.
+        const ping = Number(arg('friends-ping', '0')) || 0
+        let ok = null; let n = 0; let fails = 0
+        for (const end = Date.now() + ping * 1000; Date.now() < end;) {
+          const t = Date.now()
+          const r = await friendsBox.ask(name, 'free_busy', { when: 'tomorrow at 3 pm' }, 1500).catch((e) => ({ error: e?.name || 'Error' }))
+          const good = !!r && !r.error && r.answer != null
+          n++; if (!good) fails++
+          if (good !== ok) { log(`FRIENDS ping ${good ? 'answered' : 'not answered'} at ${t} (ask ${Date.now() - t} ms${good ? '' : `, ${String(r?.error || 'no answer').slice(0, 40)}`})`); ok = good }
+          await new Promise((res) => setTimeout(res, Math.max(0, (ok ? 10000 : 2000) - (Date.now() - t))))
+        }
+        if (ping) log(`FRIENDS ping done: ${n} asks, ${fails} not answered`)
         const stay = Number(arg('friends-stay', '0')) || 0
         for (let i = 0; i < stay / 5; i++) { await new Promise((r) => setTimeout(r, 5000)); await refreshFriends() }
       } catch (e) { log(`FRIENDS failed ${e?.message || e}`) }
