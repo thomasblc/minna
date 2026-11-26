@@ -1,7 +1,7 @@
 // Jarvis on a phone. The agent loop is the Mac's (core/agent.mjs), with the phone's own tools and
 // only the models this phone has room for (src/features.js).
 import { useEffect, useRef, useState, useCallback } from 'react'
-import { SafeAreaView, View, Text, TextInput, Pressable, ScrollView, StyleSheet, Modal, Switch, Linking, KeyboardAvoidingView, Platform, AppState, Image, PermissionsAndroid, Share, useColorScheme } from 'react-native'
+import { SafeAreaView, View, Text as RNText, TextInput, Pressable, ScrollView, StyleSheet, Modal, Switch, Linking, KeyboardAvoidingView, Platform, AppState, Image, PermissionsAndroid, Share, useColorScheme, Alert } from 'react-native'
 import { StatusBar } from 'expo-status-bar'
 import { useFonts } from 'expo-font'
 import MaterialIcons from '@expo/vector-icons/MaterialIcons'
@@ -16,13 +16,14 @@ import * as Contacts from 'expo-contacts/legacy' // the new API made getContacts
 import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio'
 import * as sdk from '@qvac/sdk'
 import { runTurn, primePrefix } from '../../core/agent.mjs'
+import { seal, sameAsShown } from '../../core/seal.mjs'
 import { langOf } from '../../core/lang.mjs'
 import { fastpath, fastAnswer } from '../../core/fastpath.mjs'
 import { buildIcs, newUid, inviteText } from '../../core/invite.mjs'
 import { eventLine, busySlots } from '../../core/calendar.mjs'
 import { spanText } from '../../core/when.mjs'
 import { lookup as mailLookup } from '../../core/mail/account.mjs' // pure JS: presets + Thunderbird's database
-import { secureScreen, vaultStatus, vaultStore, vaultOpen, vaultDrop, memory, launchArgs, log, getState, setState, sendSms, takeAssist, onAssist, insets, externalDir, sendWhatsApp, senderReady, openSenderSettings, notificationAccess, openNotificationAccess, testCalendar, calendars, calCreate, calEvent, calUpdate, calCancel, calEvents, contactSave, contactRead, contactDelete, calAccess } from 'jarvis-native'
+import { secureScreen, vaultStatus, vaultStore, vaultOpen, vaultDrop, memory, launchArgs, log, getState, setState, sendSms, takeAssist, onAssist, insets, externalDir, sendWhatsApp, senderReady, openSenderSettings, notificationAccess, openNotificationAccess, testCalendar, calendars, calCreate, calEvent, calUpdate, calCancel, calEvents, contactSave, contactRead, contactDelete, calAccess, clearLog, p2pIdentityLoad, p2pIdentitySave } from 'jarvis-native'
 import { Directory, Paths } from 'expo-file-system'
 import { FEATURES, PROFILE, load, unload, use, prepare, setStandby, onDemand, onChange, getStatus, modelId, setEnabled, enabled, recoverFromCrash } from './features'
 import { walletBalances, createPhoneToolbox, locateQuietly, forgetContacts } from './toolbox'
@@ -35,6 +36,16 @@ import { RECORDING, micAllowed, audioMode, cleanWav, readFile, play, stopPlaying
 // Colours and styles come from the QVAC Library 2.0 tokens (src/theme.js), in Dark (default) or Light.
 // App sets C and s for the current mode at the start of each render; every component below is drawn
 // inside that render, so they all read the same mode.
+// Geist has no Greek letters except a few symbols (ω, Ω, μ, π...): a Greek street name came out as
+// "ΑγοράΩς" on the iPhone, some letters from Geist, the rest from the system font. Text with Greek
+// is shown in the system font as a whole; everything else keeps Geist.
+const GREEK = /[\u0370-\u03FF\u1F00-\u1FFF]/
+const SYSTEM_FONT = { fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif' }
+const hasGreek = (c) => (typeof c === 'string' ? GREEK.test(c) : Array.isArray(c) ? c.some(hasGreek) : false)
+function Text ({ style, children, ...rest }) {
+  return <RNText style={hasGreek(children) ? [style, SYSTEM_FONT] : style} {...rest}>{children}</RNText>
+}
+
 const paletteFor = (m) => { const k = colorModes[m]; return { mode: m, k, bg: k.Surface.page, card: k.Surface['primary-elevated'], raised: k.Surface.primary, line: k.Border.primary, text: k.Text['body-primary'], muted: k.Text['body-secondary'], acc: k.Text.action, bad: k.Text.error, ink: k.Text['on-action'] } }
 const THEMES = Object.fromEntries(['dark', 'light'].map((m) => { const c = paletteFor(m); return [m, { C: c, s: makeStyles(c) }] }))
 let { C, s } = THEMES.dark
@@ -57,14 +68,22 @@ debugLogSwitch(arg('debug-log', undefined))
 const THINK = Number(arg('think', 256))
 // Android: the cap for the steps after the first (see ctx.thinkAfter in core/agent.mjs). --think-after=N.
 const THINK_AFTER = Platform.OS === 'android' ? Number(arg('think-after', 96)) : null
+// Plain English look-ups (weather, a contact, a route, the calendar, the balance) are routed by our code
+// with no model step (core/intent.mjs). --direct=off sends them to the model, for the speed bench.
+const DIRECT = arg('direct', 'on') !== 'off'
+// The prompt carries the day, not the hour: it then changes once a day, and its primed cache (a file
+// the SDK writes under .qvac/kv-cache) is read back at the next launch instead of reading the whole
+// prompt again (24 s on the Seeker). --prompt-day=off: the hour again, primed at every launch.
+const PROMPT_DAY = arg('prompt-day', 'on') !== 'off'
 // Android tests: --llm=cpu or --llm=gpu pins where BotPsy runs (kept for the next launches).
 // Extra llama.cpp keys after commas: --llm=cpu,threads=4,poll=50
 // Speed tests: --brain=<file> picks another published BotPsy GGUF listed in core/model-manifest.mjs
 // (kept; a file not listed falls back to the default), --brain=default goes back.
 if (arg('brain', '')) setState('brain.file', /^botpsy-0\.8b-[a-z0-9_-]+\.gguf$/.test(arg('brain')) ? arg('brain') : null)
 // Speed tests: --brain-local=<file> loads BotPsy from <app files>/brain/<file> (pushed by adb, e.g. a
-// Q4_0 made from the published bf16); --brain-local=off goes back to the download.
-if (arg('brain-local', '')) setState('brain.local', /^[a-z0-9_.-]+\.gguf$/i.test(arg('brain-local')) ? arg('brain-local') : null)
+// Q4_0 made from the published bf16); --brain-local=off: the published download; --brain-local=default:
+// the Q4_0 when it is on the phone, else the download (features.js localBrain).
+if (arg('brain-local', '')) setState('brain.local', /^[a-z0-9_.-]+\.gguf$/i.test(arg('brain-local')) ? arg('brain-local') : arg('brain-local') === 'off' ? 'off' : null)
 // --writer=on|off: after a plain look-up, BotPsy writes the answer with no thinking (kept).
 if (arg('writer', '')) setState('phone.writer', arg('writer') === 'on')
 if (arg('llm', '') === 'auto') setState('llm.place', null)
@@ -210,12 +229,38 @@ const friendsBox = {
     const own = new Set((await calendars().catch(() => [])).filter((c) => c.primary || c.name === c.account || c.accountType === 'LOCAL').map((c) => c.id))
     return busySlots(list.filter((e) => e.busy !== false && (getState('pim.test', null) || own.has(e.calendarId))))
   },
+  // The P2P identity on Android: kept encrypted by a Keystore key (JarvisKeys.kt), never in the p2p
+  // folder. undefined: not available here (iOS for now), the worker keeps it in the folder as before;
+  // null: none yet, the worker makes one and hands it back to be kept.
+  async identity () {
+    const kept = await p2pIdentityLoad().catch(() => undefined)
+    if (kept === undefined) return undefined
+    if (kept) { try { const id = JSON.parse(kept); if (id?.secretKey && id?.publicKey) return id } catch {} }
+    // An identity made before (in the p2p folder) moves into the Keystore, then the file goes.
+    const old = new File(Paths.document, 'p2p', 'identity.json')
+    if (!old.exists) return null
+    try {
+      const id = JSON.parse(await old.text())
+      if (id?.secretKey && id?.publicKey && !(await p2pIdentitySave(JSON.stringify(id)))) {
+        const back = JSON.parse((await p2pIdentityLoad()) || 'null')
+        if (back?.secretKey === id.secretKey) { old.delete(); log('FRIENDS identity moved into the Keystore'); return id }
+      }
+    } catch {}
+    log('FRIENDS identity could not be moved: kept in the p2p folder')
+    return undefined // nothing lost: the worker reads the file as before
+  },
   async start () {
     if (this.started) return
     await startBare()
-    const r = await bare.friendsStart(this.dir(), getState('me.name', 'Me'), await this.busy())
+    const identity = await this.identity()
+    const r = await bare.friendsStart(this.dir(), getState('me.name', 'Me'), await this.busy(), identity)
+    if (r.created) {
+      const err = await p2pIdentitySave(JSON.stringify(r.created)).catch((e) => String(e?.message || e))
+      log(err ? `FRIENDS new identity not kept: ${err}` : 'FRIENDS new identity kept in the Keystore')
+    }
     this.started = true
-    log(`FRIENDS started, ${r.friends.length} friend(s)`)
+    this.publicKey = r.publicKey
+    log(`FRIENDS started, ${r.friends.length} friend(s)${identity !== undefined ? ', identity from the Keystore' : ''}`)
   },
   /** The calendar changed (or an hour passed): the friends' answers follow it. */
   async refreshBusy () { if (this.started) await bare.friendsStart(this.dir(), getState('me.name', 'Me'), await this.busy()).catch(() => {}) },
@@ -361,7 +406,7 @@ export default function App () {
   const history = useRef([])
   // The send waiting for a yes (the card's buttons, or "yes, send it" said or typed, as on the Mac).
   const pendingRef = useRef(null)
-  const ctx = useRef({ router: 'all', tools: toolsNow(), me: mailBox.conf?.address || null, write: null, answer: getState('phone.writer', false) ? phoneAnswer : null, thinkBudget: THINK, thinkAfter: THINK_AFTER, compactTools: Platform.OS === 'android', friends: getState('friends.names', []), dialect: 'qwen35', cache: { ready: {} }, trace: (line) => log(`TRACE ${line}`) })
+  const ctx = useRef({ router: 'all', tools: toolsNow(), me: mailBox.conf?.address || null, write: null, answer: getState('phone.writer', false) ? phoneAnswer : null, thinkBudget: THINK, thinkAfter: THINK_AFTER, directIntents: DIRECT, promptDay: PROMPT_DAY, onPrefixReady: (ready) => setState('prefix.ready', { ...ready }), compactTools: Platform.OS === 'android', friends: getState('friends.names', []), dialect: 'qwen35', cache: { ready: {} }, trace: (line) => log(`TRACE ${line}`) })
   const voiceLang = useRef('en')
   const recorder = useAudioRecorder(RECORDING)
   const scroller = useRef(null)
@@ -403,9 +448,18 @@ export default function App () {
   // The models, in order of need. Each one is skipped if the phone has no room or the user turned it off.
   useEffect(() => {
     (async () => {
-      // Caches from earlier runs (primed prompts, unfinished turns) are rebuilt in seconds: delete
-      // them rather than let them pile up on a full phone.
-      try { const kv = new Directory(Paths.document, '.qvac/kv-cache'); if (kv.exists) { kv.delete(); log('CLEAN kv-cache') } } catch (e) { log(`CLEAN failed ${e?.message || e}`) }
+      // Caches from earlier runs (unfinished turns, old prompts) are deleted rather than left to pile up
+      // on a full phone, except the primed prompts listed in prefix.ready: those are read back at the
+      // first request instead of reading the whole prompt again (17 to 20 s on the Seeker).
+      try {
+        const kv = new Directory(Paths.document, '.qvac/kv-cache')
+        const keep = new Set(PROMPT_DAY ? Object.values(getState('prefix.ready', {}) || {}) : [])
+        if (kv.exists) {
+          let gone = 0
+          for (const e of kv.list()) if (!keep.has(e.name)) { try { e.delete(); gone++ } catch {} }
+          log(`CLEAN kv-cache: ${gone} deleted, ${keep.size} prompt cache(s) kept`)
+        }
+      } catch (e) { log(`CLEAN failed ${e?.message || e}`) }
       // The SDK's P2P registry keeps a second copy of every model it downloaded (~300 MB here) next
       // to the model files it actually loads. Removed once, before the SDK worker starts.
       if (!getState('corestore.cleaned')) {
@@ -437,6 +491,19 @@ export default function App () {
   async function prime (lang) {
     const id = modelId('brain'); if (!id) return
     const t0 = Date.now()
+    // After a launch: the prefixes primed before, when their cache file is still on disk for this model.
+    if (PROMPT_DAY && ctx.current.cache && !Object.keys(ctx.current.cache.ready).length) {
+      const saved = Object.entries(getState('prefix.ready', {}) || {})
+      let keyDirs = 0
+      for (const [k, key] of saved) {
+        try {
+          if (new Directory(Paths.document, '.qvac', 'kv-cache', key).exists) keyDirs++
+          if (new Directory(Paths.document, '.qvac', 'kv-cache', key, id).exists) ctx.current.cache.ready[k] = key
+        } catch {}
+      }
+      // Names and counts only (hashes of the prompt, not its text).
+      log(`PRIME ${Object.keys(ctx.current.cache.ready).length ? `kept ${Object.keys(ctx.current.cache.ready).length} from disk` : 'nothing kept'}: ${saved.length} saved, ${keyDirs} on disk, model ${String(id).slice(0, 8)}`)
+    }
     try { await primePrefix({ sdk, modelId: id, ctx: ctx.current, lang }) } catch (e) { log(`PRIME ${lang} failed: ${e?.message || e}`); ctx.current.cache = null; return }
     const ms = Date.now() - t0
     if (ms > 100) log(`PRIME ${lang} ${ms} ms`)
@@ -505,7 +572,7 @@ export default function App () {
       return { reply, calls: [], ms: 0, primeMs: 0, fast: kind }
     }
     // A new request drops the waiting send, as on the Mac: a later "yes" must not send it.
-    if (waiting) { pendingRef.current = null; consumed.current.add(waiting.action); setItems((xs) => xs.map((x) => (x.pending === waiting.action ? { ...x, pending: null, sent: waiting.action, done: 'cancelled' } : x))) }
+    if (waiting) { pendingRef.current = null; consumed.current.add(waiting.action); shown.current.delete(waiting.action?.sealId); setItems((xs) => xs.map((x) => (x.pending === waiting.action ? { ...x, pending: null, sent: waiting.action, done: 'cancelled' } : x))) }
     if (!text.trim()) text = 'What is in this photo?'
     setBusy(true)
     stopPlaying()
@@ -531,11 +598,14 @@ export default function App () {
       // A primed prompt cache that went stale (seen once at an hour change): drop it, try once more.
       log(`TURN failed (${e?.message || e}), retrying without the primed cache`)
       ctx.current.cache = { ready: {} }
+      setState('prefix.ready', {}) // and not read back from disk at the next request either
       patchLast((x) => ({ ...x, text: '', cards: [], tools: [] }))
       try { r = await turn() } catch (e2) { r = { reply: `Something went wrong: ${e2?.message || e2}`, calls: [], error: true } }
     }
     const ms = Date.now() - t0
     if (ctx.current.cache?.lastTurn) { sdk.deleteCache({ kvCacheKey: ctx.current.cache.lastTurn }).catch(() => {}); ctx.current.cache.lastTurn = null }
+    // The card shows a sealed copy (core/seal.mjs): a yes runs exactly what it shows, or nothing.
+    if (r.pending) { const s = seal(r.pending); shown.current.set(s.action.sealId, s.text); r = { ...r, pending: s.action } }
     patchLast((x) => ({ ...x, text: r.pending ? '' : overCards(r.reply, x.cards, langOf(text)), pending: r.pending || null, ms }))
     if (!quiet) pendingRef.current = r.pending ? { action: r.pending, at: Date.now() } : null
     history.current.push({ role: 'user', content: text }, { role: 'assistant', content: r.reply })
@@ -543,15 +613,51 @@ export default function App () {
     setBusy(false)
     const said = r.pending ? `waits for yes: ${r.pending.app || 'sms'}${contentOn() ? ` to ${r.pending.app === 'wallet' ? 'an address' : r.pending.to}` : ''}` : (r.calls || []).some((c) => PRIVATE.has(c.name)) ? `(${String(r.reply).length} chars)` : hide(JSON.stringify(String(r.reply).slice(0, 160)))
     log(`TURN ${ms} ms, tools ${(r.calls || []).map((c) => c.name).join(',') || 'none'} -> ${said}`)
+    // Something this turn did may have changed the prompt (a wallet made, mail connected, a friend
+    // added): read it again now, while the answer is shown, not when the next request comes.
+    if (ctx.current.cache && !quiet) prime(langOf(text)).catch(() => {})
     if (!quiet) speak(r.pending ? r.pending.summary : r.reply).catch(() => {})
     return { ...r, ms, primeMs: tp }
   }, [])
 
+  // Clear chat: the conversation on screen, what Jarvis remembers of it, a card waiting for a yes,
+  // and Jarvis's log on this phone (jarvis.log). Asked once: it cannot be undone.
+  function clearChat () {
+    Alert.alert('Clear chat?', 'The conversation and Jarvis\'s log on this phone are deleted.', [
+      { text: 'Keep', style: 'cancel' },
+      {
+        text: 'Clear',
+        style: 'destructive',
+        onPress: () => {
+          if (pendingRef.current) consumed.current.add(pendingRef.current.action)
+          pendingRef.current = null
+          shown.current.clear()
+          history.current = []
+          ctx.current.prevTools = []
+          setItems([])
+          clearLog()
+        }
+      }
+    ])
+  }
+
   // A double tap on Send must not send twice: an action is consumed on the first tap.
   const consumed = useRef(new Set())
+  // The cards shown, sealId -> exact text (core/seal.mjs). A yes runs an action only if it is one of
+  // them, unchanged: a different recipient, amount, text or time needs a new card and a new yes.
+  const shown = useRef(new Map())
   async function confirm (action, yes) {
     if (consumed.current.has(action)) return
     consumed.current.add(action)
+    const same = sameAsShown(action, shown.current)
+    if (action?.sealId) shown.current.delete(action.sealId)
+    if (yes && !same) {
+      log('CONFIRM refused: not the action the card showed')
+      if (pendingRef.current?.action === action) pendingRef.current = null
+      setItems((xs) => xs.map((x) => (x.pending === action ? { ...x, pending: null, sent: action, done: 'cancelled' } : x)))
+      add({ k: 'note', text: 'Not done: this is not exactly what the card showed. Ask again.' })
+      return
+    }
     if (pendingRef.current?.action === action) pendingRef.current = null
     setItems((xs) => xs.map((x) => (x.pending === action ? { ...x, pending: null, sent: action, done: yes ? 'sending' : 'cancelled' } : x)))
     if (!yes) return
@@ -864,7 +970,7 @@ export default function App () {
       for (let i = 0; i < 120 && Object.values(getStatus()).some((v) => v.state === 'loading'); i++) await new Promise((r) => setTimeout(r, 500))
       await new Promise((r) => setTimeout(r, 2000))
       const id = modelId('brain')
-      log(`BENCH config ${JSON.stringify({ place: getState('llm.place') || 'default', brain: getState('brain.local') || getState('brain.file') || 'q4_k_m-imat', think: THINK, thinkAfter: THINK_AFTER })}`)
+      log(`BENCH config ${JSON.stringify({ place: getState('llm.place') || 'default', brain: getState('brain.local') || 'default', think: THINK, thinkAfter: THINK_AFTER, direct: DIRECT })}`)
       for (let i = 0; i < 2; i++) {
         const t0 = Date.now()
         const run = sdk.completion({ modelId: id, history: [{ role: 'system', content: 'You are a counter.' }, { role: 'user', content: 'Count from 1 to 80, separated by commas.' }], stream: true, kvCache: false, captureThinking: true, generationParams: { temp: 0, seed: 7, predict: 128, reasoning_budget: 0 } })
@@ -872,9 +978,11 @@ export default function App () {
         const f = await run.final
         log(`BENCH decode ${JSON.stringify({ ms: Date.now() - t0, stats: f?.stats || null })}`)
       }
-      for (const q of ["What's the weather like here today?", "What's Thomas Blanc's phone number?", 'What is on tomorrow?', 'How long would it take me to walk to the nearest pharmacy?']) {
+      for (const q of ["What's the weather like here today?", "What's Thomas Blanc's phone number?", 'What is on tomorrow?', 'How long would it take me to walk to the nearest pharmacy?',
+        // Two that always need the model: a question with no tool, and a look-up that goes through a contact.
+        'What is the capital of Australia?', "What's the weather where Thomas Blanc lives?"]) {
         const r = await ask(q, { quiet: true })
-        log(`BENCH turn ${JSON.stringify({ q: hide(q), ms: r?.ms, tools: (r?.calls || []).map((c) => c.name) })}`)
+        log(`BENCH turn ${JSON.stringify({ q: hide(q), ms: r?.ms, tools: (r?.calls || []).map((c) => c.name), direct: !!r?.direct, tokens: r?.tokens ?? null })}`)
       }
       log(`BENCH memory ${m()}`)
       log('PROBE done')
@@ -907,8 +1015,15 @@ export default function App () {
           if (l.friends.some((f) => f.online)) break
         }
         const q = arg('friends-ask', '') ? decodeURIComponent(arg('friends-ask', '')) : null
-        if (q) { const r = await ask(q, { quiet: true }); log(`PROBE ask ${JSON.stringify(q)} -> ${r.ms} ms, tools ${(r.calls || []).map((c) => c.name).join(',') || 'none'} | ${JSON.stringify(String(r.reply).slice(0, 200))}`) }
+        if (q) { const r = await ask(q, { quiet: true }); log(`PROBE ask ${hide(JSON.stringify(q))} -> ${r.ms} ms, tools ${(r.calls || []).map((c) => c.name).join(',') || 'none'} | ${hide(JSON.stringify(String(r.reply).slice(0, 200)))}`) }
       } catch (e) { log(`FRIENDS failed ${e?.message || e}`) }
+      log('PROBE done')
+      return
+    }
+    // --friends-id: starts the friends' worker and logs the start of the public key (not secret), to
+    // check that the identity stays the same from one launch to the next (kept in the Keystore).
+    if (args.includes('--friends-id')) {
+      try { await friendsBox.start(); log(`FRIENDS id ${String(friendsBox.publicKey || '').slice(0, 8)}, p2p file ${new File(Paths.document, 'p2p', 'identity.json').exists ? 'present' : 'absent'}`) } catch (e) { log(`FRIENDS id failed ${e?.message || e}`) }
       log('PROBE done')
       return
     }
@@ -934,7 +1049,7 @@ export default function App () {
       for (const q of ['What is in this photo?', 'Que vois-tu sur cette photo ?']) {
         await attach(pics[0].uri, 512, 512)
         const r = await ask(q, { quiet: true })
-        log(`PROBE ask ${JSON.stringify(q)} -> ${r.ms} ms, tools ${(r.calls || []).map((c) => c.name).join(',') || 'none'} | ${JSON.stringify(String(r.reply).slice(0, 200))} | ${m()}`)
+        log(`PROBE ask ${hide(JSON.stringify(q))} -> ${r.ms} ms, tools ${(r.calls || []).map((c) => c.name).join(',') || 'none'} | ${hide(JSON.stringify(String(r.reply).slice(0, 200)))} | ${m()}`)
       }
       log('PROBE done')
       return
@@ -990,7 +1105,7 @@ export default function App () {
         await confirm(r.pending, true).catch((e) => log(`PROBE pim-yes error ${e?.message || e}`))
         log(`PROBE pim-yes ${r.pending.app} ${r.pending.kind || ''} -> confirmed`)
       }
-      log(`PROBE ask ${JSON.stringify(q)} -> ${r.ms} ms (prime ${r.primeMs}), ${r.tokens ?? '?'} tokens, tools ${(r.calls || []).map((c) => c.name).join(',') || 'none'}${r.pending ? ` (waits for yes: ${r.pending.app})` : ''} | ${JSON.stringify(String(r.reply).slice(0, 160))} | ${m()}`)
+      log(`PROBE ask ${hide(JSON.stringify(q))} -> ${r.ms} ms (prime ${r.primeMs}), ${r.tokens ?? '?'} tokens, tools ${(r.calls || []).map((c) => c.name).join(',') || 'none'}${r.pending ? ` (waits for yes: ${r.pending.app})` : ''} | ${hide(JSON.stringify(String(r.reply).slice(0, 160)))} | ${m()}`)
     }
     // --demo (a screen recording): no spoken self-test at the end.
     if (!args.includes('--demo') && ['ready', 'standby'].includes(getStatus().voice?.state)) {
@@ -999,7 +1114,7 @@ export default function App () {
       if (said && ['ready', 'standby'].includes(getStatus().ears?.state)) {
         const t0 = Date.now()
         const heard = await use('ears', (id) => sdk.transcribe({ modelId: id, audioChunk: wavPath(said.bytes) })).catch((e) => `ERROR ${e?.message || e}`)
-        log(`PROBE ears ${Date.now() - t0} ms: ${JSON.stringify(String(heard))} | ${m()}`)
+        log(`PROBE ears ${Date.now() - t0} ms: ${hide(JSON.stringify(String(heard)))} | ${m()}`)
       }
     }
     // --pim-yes clean-up: the "Jarvis Test ..." contacts a test made are deleted again.
@@ -1039,6 +1154,9 @@ export default function App () {
       <StatusBar style={C.mode === 'dark' ? 'light' : 'dark'} />
       <View style={s.top}>
         <Text style={s.h1} accessibilityRole="header">Jarvis</Text>
+        {items.length
+          ? <Pressable accessibilityRole="button" accessibilityLabel="Clear chat" hitSlop={4} style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn]} onPress={clearChat}><MaterialIcons name="delete-outline" size={20} color={C.text} /></Pressable>
+          : null}
         <Pressable accessibilityRole="button" accessibilityLabel="Settings" hitSlop={4} style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn]} onPress={() => setSettings(true)}><MaterialIcons name="tune" size={20} color={C.text} /></Pressable>
       </View>
       {loadingLine
