@@ -7,24 +7,37 @@ import { EventEmitter } from 'node:events'
 import { createFriends, whenToken } from '../core/friends.mjs'
 
 class FakeSwarm extends EventEmitter {
-  constructor (opts) { super(); this.firewall = opts.firewall; this.joined = [] }
+  constructor (opts) { super(); this.firewall = opts.firewall; this.joined = []; this.left = [] }
   join (topic) { this.joined.push(Buffer.from(topic).toString('hex')) }
+  async leave (topic) { this.left.push(Buffer.from(topic).toString('hex')) }
   async flush () {}
   destroy () {}
 }
 const hcrypto = { keyPair: () => ({ publicKey: crypto.randomBytes(32), secretKey: crypto.randomBytes(64) }) }
-function jarvis (name, friends = []) {
+// A clock the test moves by hand: timers fire when tick() passes them.
+function fakeClock () {
+  let t = 1_000_000; const timers = new Set()
+  return {
+    now: () => t,
+    setTimeout: (fn, ms) => { const x = { at: t + ms, fn }; timers.add(x); return x },
+    clearTimeout: (x) => timers.delete(x),
+    tick (ms) { t += ms; for (const x of [...timers]) if (x.at <= t) { timers.delete(x); x.fn() } }
+  }
+}
+function jarvis (name, friends = [], clock = fakeClock()) {
   const files = { friends }
   let swarm
   class S extends FakeSwarm { constructor (o) { super(o); swarm = this } }
-  const f = createFriends({ name, store: { read: (n) => files[n] ?? null, write: (n, v) => { files[n] = v } }, deps: { crypto, Hyperswarm: S, hcrypto } })
-  return { f, swarm: () => swarm, files }
+  const f = createFriends({ name, store: { read: (n) => files[n] ?? null, write: (n, v) => { files[n] = v } }, deps: { crypto, Hyperswarm: S, hcrypto, ...clock } })
+  return { f, swarm: () => swarm, files, clock }
 }
 // A connection from `pk` that says `msg`, through the stand-in swarm.
 function connect (swarm, pkHex, msg) {
   const conn = new EventEmitter(); conn.remotePublicKey = Buffer.from(pkHex, 'hex'); conn.write = () => {}
+  conn.destroyed = false; conn.destroy = () => { conn.destroyed = true; conn.emit('close') }
   swarm.emit('connection', conn, {})
-  conn.emit('data', Buffer.from(JSON.stringify(msg) + '\n'))
+  if (msg) conn.emit('data', Buffer.from(JSON.stringify(msg) + '\n'))
+  return conn
 }
 const proof = (s, pk) => crypto.createHmac('sha256', Buffer.from(s, 'hex')).update(pk).digest('hex')
 const secretOf = (code) => JSON.parse(Buffer.from(code.slice('jarvis1:'.length), 'base64url').toString()).s
@@ -110,4 +123,71 @@ test('the accepting side connected before it accepted: its proof still reaches t
   const n = sent.length
   conn.emit('data', Buffer.from(JSON.stringify({ type: 'hello', reply: true, name: 'A', publicKey: a.f.publicKey, proofs: [] }) + '\n'))
   assert.equal(sent.length, n)
+})
+
+test('an unused invite closes after 10 minutes, and the firewall refuses strangers again', async () => {
+  const a = jarvis('A')
+  const stranger = hcrypto.keyPair().publicKey
+  await a.f.invite('Bob')
+  assert.equal(a.swarm().firewall(stranger), false)
+  a.clock.tick(9 * 60e3)
+  assert.equal(a.f.openInvites(), 1)
+  a.clock.tick(60e3)
+  assert.equal(a.f.openInvites(), 0)
+  assert.equal(a.swarm().firewall(stranger), true)
+  assert.equal(a.swarm().left.length, 1) // the invite's topic is left
+})
+test('an expired invite cannot be proved, even if its timer has not run', async () => {
+  const a = jarvis('A')
+  const code = await a.f.invite('Bob')
+  const b = hcrypto.keyPair(); const bpk = b.publicKey.toString('hex')
+  a.clock.tick(11 * 60e3)
+  const conn = connect(a.swarm(), bpk, { type: 'hello', name: 'B', publicKey: bpk, proofs: [proof(secretOf(code), bpk)] })
+  assert.equal(a.f.list().length, 0)
+  assert.equal(conn.destroyed, true)
+})
+test('a stranger is cut after 5 s without a hello, or at once with a wrong proof; nothing is kept', async () => {
+  const a = jarvis('A')
+  await a.f.invite('Bob')
+  const s1 = hcrypto.keyPair().publicKey.toString('hex')
+  const silent = connect(a.swarm(), s1, null)
+  a.clock.tick(4000); assert.equal(silent.destroyed, false)
+  a.clock.tick(1000); assert.equal(silent.destroyed, true)
+  const s2 = hcrypto.keyPair().publicKey.toString('hex')
+  const liar = connect(a.swarm(), s2, { type: 'hello', name: 'X', publicKey: s2, proofs: ['00'.repeat(32)] })
+  assert.equal(liar.destroyed, true)
+  assert.equal(a.f.list().length, 0)
+  assert.equal(a.f.openInvites(), 1) // the real invite stays open for the real friend
+})
+test('a known friend is never cut by the 5 s rule', async () => {
+  const b = hcrypto.keyPair(); const bpk = b.publicKey.toString('hex')
+  const a = jarvis('A', [{ name: 'Bob', publicKey: bpk, topic: 'aa' }])
+  const conn = connect(a.swarm(), bpk, null)
+  a.clock.tick(10000)
+  assert.equal(conn.destroyed, false)
+})
+test('remove friend: entry, topics and connection gone, its key refused at once, even with an invite open', async () => {
+  const b = hcrypto.keyPair(); const bpk = b.publicKey.toString('hex')
+  const a = jarvis('A', [{ name: 'Bob', publicKey: bpk, topic: 'aa', topics: ['aa', 'bb'] }])
+  const conn = connect(a.swarm(), bpk, { type: 'hello', name: 'B', publicKey: bpk, proofs: [] })
+  assert.equal(a.f.list()[0].online, true)
+  assert.equal(await a.f.removeFriend(bpk), true)
+  assert.deepEqual(a.files.friends, [])
+  assert.equal(conn.destroyed, true)
+  assert.deepEqual(a.swarm().left, ['aa', 'bb'])
+  assert.equal(a.swarm().firewall(b.publicKey), true)
+  // A message on a connection that somehow stays open is ignored: not a friend any more.
+  assert.deepEqual(a.f.list(), [])
+  // A new invite is the user letting someone in again: the key may then prove it.
+  const code = await a.f.invite('Bob')
+  assert.equal(a.swarm().firewall(b.publicKey), false)
+  connect(a.swarm(), bpk, { type: 'hello', name: 'B', publicKey: bpk, proofs: [proof(secretOf(code), bpk)] })
+  assert.equal(a.f.list().length, 1)
+})
+test('stopping the worker closes every open invite', async () => {
+  const a = jarvis('A')
+  await a.f.invite('Bob'); await a.f.invite('Ann')
+  a.swarm().destroy = () => {}
+  a.f.destroy()
+  assert.equal(a.f.openInvites(), 0)
 })

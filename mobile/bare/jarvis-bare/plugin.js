@@ -188,6 +188,7 @@ export default definePlugin({
     friendsStart: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const f = startFriends(req); const out = { publicKey: f.publicKey, friends: f.list(), ...(created ? { created } : {}) }; created = null; return out } }),
     friendsList: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => ({ friends: need().list(), notes: notes.splice(0), openInvites: need().openInvites() }) }),
     friendsInvite: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ code: await need().invite(req.name ? String(req.name) : null) }) }),
+    friendsRemove: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ removed: await need().removeFriend(String(req.publicKey || '')) }) }),
     friendsAccept: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ friend: await need().accept(String(req.code), req.name ? String(req.name) : null) }) }),
     friendsAsk: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => json(await need().ask(String(req.friend), String(req.intent), req.payload || {}, Number(req.ms) || 8000)) }),
     mailSend: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => json(await account(req).send(req.mail)) }),

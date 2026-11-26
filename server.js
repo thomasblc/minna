@@ -447,6 +447,8 @@ async function handle (req, res) {
       }
       if (url.pathname === '/api/friends/invite' && !req.phone) return send(res, 200, { code: await friends.invite() })
       if (url.pathname === '/api/friends/accept' && !req.phone) return send(res, 200, { friend: await friends.accept(body.code) })
+      // Remove a friend (core removeFriend): no button in the Mac page yet, POST {publicKey} with the token.
+      if (url.pathname === '/api/friends/remove' && !req.phone) return send(res, 200, { removed: await friends.removeFriend(String(body.publicKey || '')) })
       // Clear chat also clears the on-screen activity and the logs on disk (audit.jsonl, jarvis.log).
       // "Allow location": ask the Mac's Location Services (macOS shows its prompt the first time).
       if (url.pathname === '/api/locate') {
