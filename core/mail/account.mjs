@@ -83,10 +83,12 @@ export function createMailAccount ({ store, encrypt = null, decrypt = null }) {
      */
     // sent: the Sent mailbox (IMAP special-use \Sent) instead of the inbox; `to` then filters by
     // recipient (an address list or a name), like `from` does for the inbox.
-    async read ({ from = null, fromName = null, about = null, unreadOnly = false, limit = 5, sent = false, to = null, toName = null } = {}) {
+    // `timing`: filled with each IMAP step's time in ms (a log line, no mail content).
+    async read ({ from = null, fromName = null, about = null, unreadOnly = false, limit = 5, sent = false, to = null, toName = null } = {}, timing = null) {
       if (!conf) return null
       const { user, pass } = login(conf)
-      return withImap({ ...conf.imap, user, pass }, async (m) => {
+      const t0 = Date.now()
+      try { return await withImap({ ...conf.imap, user, pass }, async (m) => {
         const sentBox = sent ? (await m.list()).find((b) => /\\Sent/i.test(b.flags))?.name : null
         if (sent && !sentBox) return { noSentBox: true }
         const box = await m.select(sent ? sentBox : 'INBOX')
@@ -124,7 +126,7 @@ export function createMailAccount ({ store, encrypt = null, decrypt = null }) {
           const p = parseMessage(g.raw)
           return { at: p.date || g.date, from: p.from.name || p.from.address, address: p.from.address, to: p.to?.name || p.to?.address || '', toAddress: p.to?.address || '', subject: p.subject, text: p.text, read: g.seen }
         }).sort((a, b) => b.at - a.at)
-      })
+      }, timing) } finally { if (timing) timing.total = Date.now() - t0 }
     },
 
     /** Send, then look for it in the Sent mailbox: "sent" only when it is there. */

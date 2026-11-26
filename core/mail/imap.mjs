@@ -11,16 +11,21 @@ export class Imap {
     this.buf = Buffer.alloc(0); this.parts = []; this.literal = 0
     this.tag = 0; this.pending = null; this.untagged = []; this.greeting = null
     this.caps = new Set()
+    this.timing = null // { connect, login, list, select, search, fetch, bytes } in ms, when measured
   }
 
+  /** Adds the time of one step to `timing` (a request's measures, see withImap). */
+  took (step, t0) { if (this.timing) this.timing[step] = (this.timing[step] || 0) + (Date.now() - t0) }
+
   open () {
+    const t0 = Date.now()
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.sock?.destroy(); reject(new Error(`No answer from ${this.host}`)) }, this.timeout)
       this.sock = sockets.tls.connect({ host: this.host, port: this.port, servername: this.host }, () => {})
       this.sock.on('data', (d) => { this.buf = Buffer.concat([this.buf, d]); this.pump() })
       this.sock.on('error', (e) => { clearTimeout(timer); (this.pending?.reject || reject)(e) })
       this.sock.on('close', () => { if (this.pending) this.pending.reject(new Error('The mail server closed the connection')) })
-      this.greeting = () => { clearTimeout(timer); resolve() }
+      this.greeting = () => { clearTimeout(timer); this.took('connect', t0); resolve() }
     })
   }
 
@@ -66,9 +71,13 @@ export class Imap {
     if (this.pending) return Promise.reject(new Error('one command at a time'))
     const tag = `J${++this.tag}`
     const list = Array.isArray(parts) ? parts : [parts]
+    const t0 = Date.now()
+    const verb = String(list[0]).split(' ').slice(0, 2).join(' ').toUpperCase()
+    const step = /^(LOGIN|CAPABILITY)/.test(verb) ? 'login' : /^LIST/.test(verb) ? 'list' : /^(EXAMINE|SELECT)/.test(verb) ? 'select' : /SEARCH/.test(verb) ? 'search' : /FETCH/.test(verb) ? 'fetch' : 'other'
+    const done = (v) => { this.took(step, t0); return v }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.pending = null; reject(new Error('The mail server did not answer in time')) }, this.timeout)
-      this.pending = { tag, resolve, reject, timer, cont: null }
+      this.pending = { tag, resolve: (v) => resolve(done(v)), reject, timer, cont: null }
       const send = async () => {
         let line = `${tag} `
         for (const p of list) {
@@ -125,6 +134,7 @@ export class Imap {
       const uid = /UID (\d+)/i.exec(text)?.[1]
       const raw = parts.find((x) => Buffer.isBuffer(x))
       if (!uid || !raw) continue
+      if (this.timing) this.timing.bytes = (this.timing.bytes || 0) + raw.length
       out.push({ uid: Number(uid), seen: /\\Seen/i.test(/FLAGS \(([^)]*)\)/i.exec(text)?.[1] || ''), date: new Date(/INTERNALDATE "([^"]+)"/i.exec(text)?.[1] || 0), raw })
     }
     return out
@@ -139,8 +149,10 @@ function capsOf (line) {
 }
 
 /** Open, log in, run `fn`, always log out. */
-export async function withImap ({ host, port, user, pass, timeout }, fn) {
+// `timing`: an object that gets each step's time in ms (connect, login, list, select, search, fetch).
+export async function withImap ({ host, port, user, pass, timeout }, fn, timing = null) {
   const c = new Imap({ host, port, timeout })
+  c.timing = timing
   await c.open()
   try { await c.login(user, pass); return await fn(c) } finally { c.logout() }
 }
