@@ -81,6 +81,8 @@ excluded from backup. Tested by `eval/server-logs.test.mjs`.
 **Prompt cache on disk.** The phone keeps the primed system prompt in `.qvac/kv-cache` so a launch
 does not read it again. It holds the rules, the tool definitions, the day, the user's mail address
 and friends' names, never a conversation. Caches of earlier turns are deleted at the next launch.
+On iOS the whole Documents folder (SDK home, kv-cache, models, P2P identity) is marked excluded
+from backup at launch (`JarvisNativeModule.swift`).
 
 **Pinned models.** `core/model-manifest.mjs` lists every file Jarvis may load with a commit-pinned
 Hugging Face URL, its size and its SHA-256. The file is checked before every load, on the Mac and on
@@ -161,9 +163,6 @@ Planned in phase 1 or 2:
   version in progress on iOS). iOS app state is in UserDefaults. The migration from the
   old Android `identity.json` was reviewed but not yet run on a device. Fix: Keychain, file
   protection classes, Mac data out of the source folder.
-- **Prompt caches in Documents on iOS.** `.qvac/kv-cache` sits under Documents, which iOS backs up.
-  The kept prompt holds the mail address and friends' names, and a turn's cache holds that turn
-  until the next launch. Fix: exclude the folder from backup, or move it to Caches.
 - **Model swap between check and load** by a same-user attacker. Accepted for the prototype.
 - **Play policy.** SMS permissions and the Accessibility send need a decision per distribution channel.
 - **P2P.** No invite expiry, no remove friend, no size or rate limits.
