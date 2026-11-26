@@ -8,7 +8,7 @@
     "start": "node server.js",
     "eval": "node eval/run.mjs",
     "check": "tsc -p tsconfig.json",
-    "test": "node --test eval/server-auth.test.mjs eval/server-logs.test.mjs eval/model-manifest.test.mjs eval/tool-effects.test.mjs eval/intent.test.mjs eval/seal.test.mjs eval/direct.test.mjs eval/hermes-regex.test.mjs eval/friends.test.mjs",
+    "test": "node --test eval/server-auth.test.mjs eval/server-logs.test.mjs eval/model-manifest.test.mjs eval/tool-effects.test.mjs eval/intent.test.mjs eval/seal.test.mjs eval/direct.test.mjs eval/hermes-regex.test.mjs eval/friends.test.mjs eval/mail.test.mjs",
     "app": "node app/build.mjs && open dist/Jarvis.app"
   },
   "dependencies": {

@@ -5,6 +5,7 @@
 //  3. read() and send(): what Jarvis's email tools use.
 // Same code on any device: it needs TLS sockets (sockets.mjs) and a place to keep the account (`store`).
 import { withImap, quote } from './imap.mjs'
+import { withSession, sentBox, warm } from './session.mjs'
 import { parseMessage } from './mime.mjs'
 import { smtpSend } from './smtp.mjs'
 
@@ -51,17 +52,40 @@ const searchArg = (key, value) => (/^[\x20-\x7e]*$/.test(value) ? `${key} ${quot
 const STOP = new Set('the and for with about from email emails mail mails message that this les des une pour avec sur dans'.split(' '))
 const tag = (s, t) => new RegExp(`<${t}>([^<]*)</${t}>`).exec(s)?.[1]?.trim()
 
-/** `store`: { load(), save(conf), clear() } where the account is kept (a file on the Mac). */
-export function createMailAccount ({ store, encrypt = null, decrypt = null }) {
+/**
+ * `store`: { load(), save(conf), clear() } where the account is kept (a file on the Mac).
+ * `reuse`: keep one IMAP connection open between requests (session.mjs), as the phone's worker does.
+ */
+export function createMailAccount ({ store, encrypt = null, decrypt = null, reuse = false }) {
   let conf = null
   try { conf = store.load() } catch {}
   // Without the Mac app (a plain node run), the password sits in a file only this user can read.
   const seal = (p) => (encrypt ? { enc: encrypt(p) } : { plain: p })
   const open = () => (conf?.secret?.enc && decrypt ? decrypt(conf.secret.enc) : conf?.secret?.plain || null)
   const login = (c) => ({ user: c.usernameLocal ? c.address.split('@')[0] : c.address, pass: open() })
+  // fn(imap, session): session is null for a one-off connection (no Sent name kept).
+  const imap = (opts, fn, timing) => (reuse ? withSession(opts, fn, timing) : withImap(opts, (m) => fn(m, null), timing))
+  // The Sent mailbox, selected: the kept name, LIST again once if that name no longer opens.
+  const selectSent = async (m, e) => {
+    const name = await sentBox(m, e)
+    if (!name) return null
+    try { return { name, box: await m.select(name) } } catch (err) {
+      if (!e) throw err
+      e.sent = undefined
+      const again = await sentBox(m, e)
+      return again ? { name: again, box: await m.select(again) } : null
+    }
+  }
 
   return {
     status: () => (conf ? { address: conf.address, provider: conf.provider, connected: true } : { connected: false }),
+
+    /** Opens the IMAP connection ahead of the first request (with `reuse`); never throws. */
+    async warm (timing = null) {
+      if (!conf || !reuse) return false
+      const { user, pass } = login(conf)
+      return warm({ ...conf.imap, user, pass }, timing).catch(() => false)
+    },
 
     /** Try the login for real, then keep the account. */
     async connect (address, password) {
@@ -88,10 +112,9 @@ export function createMailAccount ({ store, encrypt = null, decrypt = null }) {
       if (!conf) return null
       const { user, pass } = login(conf)
       const t0 = Date.now()
-      try { return await withImap({ ...conf.imap, user, pass }, async (m) => {
-        const sentBox = sent ? (await m.list()).find((b) => /\\Sent/i.test(b.flags))?.name : null
-        if (sent && !sentBox) return { noSentBox: true }
-        const box = await m.select(sent ? sentBox : 'INBOX')
+      try { return await imap({ ...conf.imap, user, pass }, async (m, session) => {
+        let box
+        if (sent) { const got = await selectSent(m, session); if (!got) return { noSentBox: true }; box = got.box } else box = await m.select('INBOX')
         if (sent) { from = to; fromName = toName; unreadOnly = false }
         let uids
         // A topic is a few words, all of which must appear ("the invoice" finds "Your invoice #123").
@@ -121,7 +144,9 @@ export function createMailAccount ({ store, encrypt = null, decrypt = null }) {
           })
         }
         const pick = uids.sort((a, b) => a - b).slice(-limit)
-        const got = await m.fetch(pick, 65536)
+        // The newest is shown whole on its card; the others are one line each: their headers and the
+        // start of the text are enough (a whole message is often 50 KB or more).
+        const got = [...await m.fetch(pick.slice(0, -1), { text: 3072 }), ...await m.fetch(pick.slice(-1), { text: 32768 })]
         return got.map((g) => {
           const p = parseMessage(g.raw)
           return { at: p.date || g.date, from: p.from.name || p.from.address, address: p.from.address, to: p.to?.name || p.to?.address || '', toAddress: p.to?.address || '', subject: p.subject, text: p.text, read: g.seen }
@@ -137,10 +162,8 @@ export function createMailAccount ({ store, encrypt = null, decrypt = null }) {
       const { messageId } = await smtpSend({ ...conf.smtp, user: conf.address, pass, from: conf.address, fromName, to, toName, subject, text, calendar })
       for (let i = 0; i < 8; i++) {
         await new Promise((r) => setTimeout(r, 1500))
-        const found = await withImap({ ...conf.imap, user, pass }, async (m) => {
-          const sent = (await m.list()).find((b) => /\\Sent/i.test(b.flags))?.name
-          if (!sent) return null
-          await m.select(sent)
+        const found = await imap({ ...conf.imap, user, pass }, async (m, session) => {
+          if (!await selectSent(m, session)) return null
           return (await m.search(`HEADER Message-ID ${quote(messageId)}`)).length > 0
         }).catch(() => null)
         if (found === null) return { messageId, confirmed: false } // no Sent mailbox to look in

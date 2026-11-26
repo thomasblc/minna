@@ -1,0 +1,152 @@
+// The mail client against a stand-in IMAP server on localhost (plain TCP in place of TLS):
+// one connection reused across reads, the Sent name listed once, a dead connection replaced,
+// and the light FETCH (headers + the start of the text) read back into the same email.
+//   node --test eval/mail.test.mjs
+import { test, after } from 'node:test'
+import assert from 'node:assert/strict'
+import net from 'node:net'
+import { useSockets } from '../core/mail/sockets.mjs'
+import { createMailAccount } from '../core/mail/account.mjs'
+import { closeAll, openCount } from '../core/mail/session.mjs'
+
+useSockets({ tls: { connect: (o, cb) => net.connect(o.port, o.host, cb) }, net })
+
+const msg = (from, to, subject, body) => Buffer.from([
+  `From: ${from}`, `To: ${to}`, `Subject: ${subject}`, 'Date: Thu, 26 Nov 2026 16:05:00 +0100', 'MIME-Version: 1.0',
+  'Received: from a very long relay header that the light fetch never asks for', 'DKIM-Signature: v=1; a=rsa-sha256; b=' + 'x'.repeat(3000),
+  'Content-Type: text/plain; charset=utf-8', '', body
+].join('\r\n'))
+const BOXES = {
+  INBOX: [msg('Paul <paul@example.com>', 'me@example.com', 'Invoice 123', 'Here is the invoice.'), msg('Alex <alex@example.com>', 'me@example.com', 'Lunch Friday?', `Are you free? ${'more text '.repeat(10000)}`)],
+  '[Gmail]/Sent Mail': [msg('Me <me@example.com>', 'Alex <alex@example.com>', 'Invitation: Meet Alex', 'See you then.')]
+}
+
+function server () {
+  const stats = { connections: 0, list: 0, fetchBytes: 0, logins: 0 }
+  const socks = new Set()
+  const srv = net.createServer((s) => {
+    stats.connections++; socks.add(s); s.on('close', () => socks.delete(s))
+    let box = null; let buf = ''
+    s.write('* OK [CAPABILITY IMAP4rev1] ready\r\n')
+    s.on('data', (d) => {
+      buf += d.toString('latin1')
+      let i
+      while ((i = buf.indexOf('\r\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 2)
+        const [tag, ...rest] = line.split(' '); const cmd = rest.join(' ')
+        const ok = (t = 'done') => s.write(`${tag} OK ${t}\r\n`)
+        if (/^LOGIN/i.test(cmd)) { stats.logins++; ok() } else if (/^CAPABILITY/i.test(cmd)) { s.write('* CAPABILITY IMAP4rev1\r\n'); ok() } else if (/^LIST/i.test(cmd)) {
+          stats.list++; s.write('* LIST (\\HasNoChildren) "/" "INBOX"\r\n* LIST (\\HasNoChildren \\Sent) "/" "[Gmail]/Sent Mail"\r\n'); ok()
+        } else if (/^EXAMINE "(.+)"$/i.test(cmd)) { box = /^EXAMINE "(.+)"$/i.exec(cmd)[1]; if (!BOXES[box]) { s.write(`${tag} NO no such box\r\n`); continue } s.write(`* ${BOXES[box].length} EXISTS\r\n`); ok() } else if (/^FETCH (\d+):(\d+) \(UID\)/i.test(cmd)) {
+          const [, lo, hi] = /^FETCH (\d+):(\d+)/i.exec(cmd); for (let n = +lo; n <= +hi; n++) s.write(`* ${n} FETCH (UID ${n})\r\n`); ok()
+        } else if (/^UID SEARCH/i.test(cmd)) { s.write(`* SEARCH ${BOXES[box].map((_, n) => n + 1).join(' ')}\r\n`); ok() } else if (/^UID FETCH/i.test(cmd)) {
+          const uids = /^UID FETCH ([\d,]+)/i.exec(cmd)[1].split(',').map(Number)
+          const textLen = Number(/BODY\.PEEK\[TEXT\]<0\.(\d+)>/i.exec(cmd)?.[1] || 0)
+          for (const u of uids) {
+            const raw = BOXES[box][u - 1]; const cut = raw.indexOf('\r\n\r\n') + 4
+            const head = Buffer.from(raw.subarray(0, cut).toString('latin1').split('\r\n').filter((l) => !/^(Received|DKIM)/.test(l)).join('\r\n'))
+            const text = raw.subarray(cut, cut + textLen)
+            stats.fetchBytes += head.length + text.length
+            s.write(`* ${u} FETCH (UID ${u} FLAGS (\\Seen) INTERNALDATE "26-Nov-2026 16:05:00 +0100" BODY[HEADER.FIELDS (FROM TO SUBJECT DATE)] {${head.length}}\r\n`)
+            s.write(head); s.write(` BODY[TEXT]<0> {${text.length}}\r\n`); s.write(text); s.write(')\r\n')
+          }
+          ok()
+        } else if (/^NOOP/i.test(cmd)) ok()
+        else if (/^LOGOUT/i.test(cmd)) { s.write('* BYE\r\n'); ok(); s.end() } else s.write(`${tag} BAD unknown\r\n`)
+      }
+    })
+  })
+  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ port: srv.address().port, stats, srv, kill: () => { for (const s of socks) s.destroy() } })))
+}
+
+const servers = []
+after(() => { closeAll(); for (const x of servers) x.srv.close() })
+
+function accountOn (port, reuse = true) {
+  const conf = { address: 'me@example.com', imap: { host: '127.0.0.1', port }, smtp: {}, secret: { plain: 'pw' } }
+  return createMailAccount({ store: { load: () => conf, save () {}, clear () {} }, reuse })
+}
+
+test('one connection serves several reads; the Sent name is listed once', async () => {
+  const x = await server(); servers.push(x)
+  const acc = accountOn(x.port)
+  const t1 = {}; const a = await acc.read({}, t1)
+  const t2 = {}; const b = await acc.read({ sent: true }, t2)
+  const t3 = {}; await acc.read({ sent: true }, t3)
+  assert.equal(x.stats.connections, 1)
+  assert.equal(x.stats.logins, 1)
+  assert.equal(x.stats.list, 1)
+  assert.equal(t1.reused, false); assert.equal(t2.reused, true); assert.equal(t3.reused, true)
+  assert.ok(t1.connect >= 0 && t1.login >= 0 && t1.total >= 0)
+  assert.equal(t2.connect, undefined) // no new connection
+  assert.equal(a.length, 2)
+  assert.ok(a.some((m) => m.subject === 'Invoice 123' && m.from === 'Paul' && m.address === 'paul@example.com' && /Here is the invoice/.test(m.text)))
+  assert.equal(b[0].subject, 'Invitation: Meet Alex'); assert.equal(b[0].toAddress, 'alex@example.com'); assert.equal(b[0].to, 'Alex')
+  closeAll()
+})
+
+test('the light fetch: headers and the start of the text, far less than the whole messages', async () => {
+  const x = await server(); servers.push(x)
+  const acc = accountOn(x.port)
+  const t = {}; const got = await acc.read({}, t)
+  const whole = BOXES.INBOX.reduce((n, m) => n + m.length, 0)
+  assert.ok(t.bytes < whole / 2, `${t.bytes} bytes fetched of ${whole}`)
+  assert.ok(got.find((m) => m.subject === 'Lunch Friday?').text.startsWith('Are you free?'))
+  closeAll()
+})
+
+test('a connection the server dropped is replaced, and the read still answers', async () => {
+  const x = await server(); servers.push(x)
+  const acc = accountOn(x.port)
+  await acc.read({})
+  x.kill()
+  await new Promise((r) => setTimeout(r, 50))
+  const t = {}; const got = await acc.read({}, t)
+  assert.equal(got.length, 2)
+  assert.equal(x.stats.connections, 2)
+  assert.equal(t.reused, false)
+  closeAll()
+  assert.equal(openCount(), 0)
+})
+
+test('a connection dropped while the next read starts: that read retries once on a new one', async () => {
+  const x = await server(); servers.push(x)
+  const acc = accountOn(x.port)
+  await acc.read({})
+  x.kill()
+  const t = {}; const got = await acc.read({}, t)
+  assert.equal(got.length, 2)
+  assert.equal(x.stats.connections, 2)
+  closeAll()
+})
+
+test('a server refusal is not retried on a new connection', async () => {
+  const x = await server(); servers.push(x)
+  const acc = accountOn(x.port)
+  await acc.read({})
+  const saved = BOXES['[Gmail]/Sent Mail']; delete BOXES['[Gmail]/Sent Mail']
+  try { await acc.read({ sent: true }).then(() => assert.fail('should refuse'), (e) => assert.match(String(e.message), /no such box/)) } finally { BOXES['[Gmail]/Sent Mail'] = saved }
+  assert.equal(x.stats.connections, 1)
+  closeAll()
+})
+
+test('without reuse (the Mac), each read opens and closes its own connection', async () => {
+  const x = await server(); servers.push(x)
+  const acc = accountOn(x.port, false)
+  await acc.read({}); await acc.read({ sent: true })
+  assert.equal(x.stats.connections, 2)
+  assert.equal(x.stats.list, 1)
+  assert.equal(openCount(), 0)
+})
+
+test('the code-said inbox line: who, the subject, when', async () => {
+  const { sayInbox } = await import('../core/mail/say.mjs')
+  const when = (d) => `today ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const m = (from, subject, h) => ({ from, subject, at: new Date(2026, 10, 26, h, 5), read: false })
+  assert.equal(sayInbox([m('Paul', 'Invoice 123', 9)], { who: ' from Paul', about: 'invoice', when }), 'Paul sent you "Invoice 123" today at 09:05.')
+  assert.equal(sayInbox([m('Alex', 'Lunch', 16), m('Alex', 'Hi', 9)], { who: ' from Alex', when }), 'Alex last sent you "Lunch" today at 16:05.')
+  assert.equal(sayInbox([m('Paul', 'A', 9), m('Sarah', 'B', 8)], { unread: true, when }), '2 unread emails. The newest: Paul, "A" today at 09:05.')
+  assert.equal(sayInbox([], { who: ' from Paul', about: 'invoice', when }), 'No emails from Paul about invoice.')
+  assert.equal(sayInbox([], { unread: true, when }), 'No unread emails.')
+  assert.match(sayInbox([m('Paul', 'A', 9)], { about: 'invoice', when }), /^Emails about invoice: Paul, "A"/)
+})

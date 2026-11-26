@@ -11,6 +11,8 @@ export class Imap {
     this.buf = Buffer.alloc(0); this.parts = []; this.literal = 0
     this.tag = 0; this.pending = null; this.untagged = []; this.greeting = null
     this.caps = new Set()
+    this.closed = false // the socket ended: this connection cannot be used again
+    this.nextTimeout = 0 // a shorter wait for the next command only (a reused connection's first)
     this.timing = null // { connect, login, list, select, search, fetch, bytes } in ms, when measured
   }
 
@@ -23,8 +25,8 @@ export class Imap {
       const timer = setTimeout(() => { this.sock?.destroy(); reject(new Error(`No answer from ${this.host}`)) }, this.timeout)
       this.sock = sockets.tls.connect({ host: this.host, port: this.port, servername: this.host }, () => {})
       this.sock.on('data', (d) => { this.buf = Buffer.concat([this.buf, d]); this.pump() })
-      this.sock.on('error', (e) => { clearTimeout(timer); (this.pending?.reject || reject)(e) })
-      this.sock.on('close', () => { if (this.pending) this.pending.reject(new Error('The mail server closed the connection')) })
+      this.sock.on('error', (e) => { this.closed = true; clearTimeout(timer); (this.pending?.reject || reject)(e) })
+      this.sock.on('close', () => { this.closed = true; clearTimeout(timer); if (this.pending) { const p = this.pending; this.pending = null; clearTimeout(p.timer); p.reject(Object.assign(new Error('The mail server closed the connection'), { code: 'GONE' })) } else reject(new Error(`No answer from ${this.host}`)) })
       this.greeting = () => { clearTimeout(timer); this.took('connect', t0); resolve() }
     })
   }
@@ -69,6 +71,7 @@ export class Imap {
    */
   cmd (parts) {
     if (this.pending) return Promise.reject(new Error('one command at a time'))
+    if (this.closed) return Promise.reject(Object.assign(new Error('The mail server closed the connection'), { code: 'GONE' }))
     const tag = `J${++this.tag}`
     const list = Array.isArray(parts) ? parts : [parts]
     const t0 = Date.now()
@@ -76,7 +79,9 @@ export class Imap {
     const step = /^(LOGIN|CAPABILITY)/.test(verb) ? 'login' : /^LIST/.test(verb) ? 'list' : /^(EXAMINE|SELECT)/.test(verb) ? 'select' : /SEARCH/.test(verb) ? 'search' : /FETCH/.test(verb) ? 'fetch' : 'other'
     const done = (v) => { this.took(step, t0); return v }
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending = null; reject(new Error('The mail server did not answer in time')) }, this.timeout)
+      const wait = this.nextTimeout || this.timeout; this.nextTimeout = 0
+      // No answer in time: this connection is not trusted again (a late reply would answer the next command).
+      const timer = setTimeout(() => { this.pending = null; this.destroy(); reject(Object.assign(new Error('The mail server did not answer in time'), { code: 'GONE' })) }, wait)
       this.pending = { tag, resolve: (v) => resolve(done(v)), reject, timer, cont: null }
       const send = async () => {
         let line = `${tag} `
@@ -124,15 +129,29 @@ export class Imap {
   /** Gmail's own search syntax when the server has it ("from:paul newer_than:7d"). */
   get gmail () { return this.caps.has('X-GM-EXT-1') }
 
-  /** { uid, seen, date, raw } for each UID: the first `bytes` of the whole message. */
+  /**
+   * { uid, seen, date, raw } for each UID. `bytes`: the first bytes of the whole message. With
+   * `{ text }` instead: the headers Jarvis reads, then the first `text` bytes of the body, which is
+   * far less than a whole message (Gmail's headers alone are often 5 KB; an HTML mail is 50 KB+).
+   */
   async fetch (uids, bytes = 65536) {
     if (!uids.length) return []
-    const r = await this.cmd(`UID FETCH ${uids.join(',')} (UID FLAGS INTERNALDATE BODY.PEEK[]<0.${bytes}>)`)
+    const part = typeof bytes === 'object'
+      ? `BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MIME-VERSION CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.${Math.max(256, Number(bytes.text) || 4096)}>`
+      : `BODY.PEEK[]<0.${bytes}>`
+    const r = await this.cmd(`UID FETCH ${uids.join(',')} (UID FLAGS INTERNALDATE ${part})`)
     const out = []
     for (const parts of r) {
       const text = parts.filter((x) => typeof x === 'string').join(' ')
       const uid = /UID (\d+)/i.exec(text)?.[1]
-      const raw = parts.find((x) => Buffer.isBuffer(x))
+      // Each literal comes right after the name of the part it holds ("BODY[TEXT]<0> {812}").
+      let head = null; let body = null; let whole = null
+      parts.forEach((x, i) => {
+        if (!Buffer.isBuffer(x)) return
+        const label = String(parts[i - 1] || '')
+        if (/HEADER\.FIELDS[^\]]*\]\s*$/i.test(label)) head = x; else if (/BODY\[TEXT\](<\d+>)?\s*$/i.test(label)) body = x; else whole = whole || x
+      })
+      const raw = whole || (head ? Buffer.concat([head, body || Buffer.alloc(0)]) : null)
       if (!uid || !raw) continue
       if (this.timing) this.timing.bytes = (this.timing.bytes || 0) + raw.length
       out.push({ uid: Number(uid), seen: /\\Seen/i.test(/FLAGS \(([^)]*)\)/i.exec(text)?.[1] || ''), date: new Date(/INTERNALDATE "([^"]+)"/i.exec(text)?.[1] || 0), raw })
@@ -140,7 +159,12 @@ export class Imap {
     return out
   }
 
-  logout () { try { this.sock.write(`J${++this.tag} LOGOUT\r\n`); this.sock.end() } catch {} }
+  /** A command that does nothing: proves the connection still answers. */
+  async noop (ms = 0) { if (ms) this.nextTimeout = ms; await this.cmd('NOOP') }
+
+  destroy () { this.closed = true; try { this.sock?.destroy() } catch {} }
+
+  logout () { if (this.closed) return; this.closed = true; try { this.sock.write(`J${++this.tag} LOGOUT\r\n`); this.sock.end() } catch {} }
 }
 
 function capsOf (line) {

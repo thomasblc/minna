@@ -124,6 +124,80 @@ const FRIEND_FREE = /^(?:is|are) (?<name>[a-z][a-z.'-]*(?: [a-z][a-z.'-]*){0,2})
 const FRIEND_WHEN = /^(?:so |and |ok |okay )?when (?:is|are|would) (?<name>[a-z][a-z.'-]*(?: [a-z][a-z.'-]*){0,2}) (?:be )?(?:free|available)(?: (?<when>.{2,40}))?$/
 const PRONOUN = /^(he|she|they|him|her|them)$/
 
+// Plain email look-ups: what came in, what came from someone, what the user sent. The answer is said
+// by code (who, the subject, when) with the email on its card; anything asking to read it out,
+// summarise it or act on it goes to the model.
+// A name followed by a thing ("did I send Alex the photos"): the name takes as few words as it can.
+const NAME_LAZY = `(?<name>(?:my )?${W}(?: ${W}){0,2}?)`
+const MAILW = '(?:e ?mails?|mails?)'
+const ABOUT = "(?<about>[a-z0-9][a-z0-9 '&-]{1,40}?)"
+const THING = `(?:the|an?|my|his|her|their) ${ABOUT}`
+const MAIL_NEW = [
+  new RegExp(`^(?:(?:do i have|have i got|did i get|are there|is there|got) )?(?:any )?(?:new|unread) ${MAILW}(?: in my inbox)?$`),
+  new RegExp(`^(?:any|anything) new in my (?:inbox|mailbox|email|mail)$`),
+  new RegExp(`^(?:check|check on) my (?:email|emails|e mails|mail)$`) // "my inbox" alone may mean texts (eval)
+]
+const MAIL_LATEST = [
+  new RegExp(`^(?:show me |show |what are |list |give me )?my (?:latest|last|recent|newest) ${MAILW}$`)
+]
+const MAIL_FROM = [
+  new RegExp(`^what did ${NAME} (?:send|email|e mail|mail) me$`),
+  new RegExp(`^did ${NAME_LAZY} (?:send me|email me|e mail me|mail me|write to me|write me|reply|answer|get back to me)(?: ${THING})?(?: yet)?$`),
+  new RegExp(`^(?:has|have) ${NAME} (?:replied|written|emailed me|e mailed me|answered|got back to me|sent me ${THING})(?: yet)?$`),
+  new RegExp(`^(?:any|are there any|is there an?|do i have any|did i get any|did i get an?|have i got any|got any) (?:new )?${MAILW} from ${NAME}(?: about ${ABOUT})?$`),
+  new RegExp(`^(?:show me |show )?(?:the |my )?(?:latest|last|newest) (?:email|e mail|mail) from ${NAME}$`)
+]
+const MAIL_ABOUT = [
+  new RegExp(`^(?:any|are there any|is there an?|do i have any|did i get any|did i get an?|have i got any|got any) (?:new )?${MAILW} about ${ABOUT}$`),
+  new RegExp(`^check if i (?:got|have|received) (?:any|an?) ${MAILW} about ${ABOUT}$`)
+]
+const MAIL_SENT = [
+  new RegExp(`^what did i (?:send|email|e mail|mail|write)(?: to)? ${NAME}$`),
+  new RegExp(`^did my (?:invite|invitation|email|e mail|mail|reply|answer)(?: to ${NAME})? (?:go out|get sent|go through|leave|get there)$`),
+  new RegExp(`^did i (?:send|email|e mail|mail|write to|reply to|answer|get back to) ${NAME_LAZY}(?:'?s (?:email|e mail|mail|message))?(?: ${THING})?(?: yet)?$`),
+  new RegExp(`^(?:show me |show |what are |list |give me )?my (?:last |latest |recent )?(?:sent ${MAILW}|outgoing ${MAILW})$`),
+  /^what(?:'s| is| s|s) in my (?:sent|outbox)(?: folder| box| mail)?$/,
+  new RegExp(`^what (?:${MAILW} )?did i (?:send|email)(?: (?:recently|lately|today))?$`)
+]
+const NOT_ABOUT = /\b(him|her|them|it|that|this|something|anything)\b/
+const okWho = (n) => okName(n) && !/^(?:i|we|my|you)$/.test(n)
+
+/** read_emails for a plain email look-up (English), or null. Checked before the action words. */
+export function mailCalls (text, { tools = [] } = {}) {
+  if (!tools.includes('read_emails')) return null
+  const raw = String(text || '')
+  if (!raw.trim() || raw.length > 120) return null
+  const t = clean(raw)
+  if (!t || /\b(and|then|also|but|or|read|summari[sz]e|summary|say|says|said|forward|tell|text|delete|draft)\b/.test(t)) return null
+  const about = (m) => { const a = m.groups?.about?.trim().replace(/^(?:the|an?|my|his|her|their) /, ''); return a && !NOT_ABOUT.test(a) ? { about: asSaid(raw, a) } : null }
+  for (const re of MAIL_SENT) {
+    const m = re.exec(t)
+    if (!m) continue
+    const name = m.groups?.name
+    if (name && !okWho(name)) return null
+    const a = m.groups?.about ? about(m) : {}
+    if (!a) return null
+    return [{ name: 'read_emails', args: { sent: true, ...(name ? { to: asSaid(raw, name) } : {}), ...a } }]
+  }
+  for (const re of MAIL_FROM) {
+    const m = re.exec(t)
+    if (!m) continue
+    if (!okWho(m.groups.name)) return null
+    const a = m.groups?.about ? about(m) : {}
+    if (!a) return null
+    return [{ name: 'read_emails', args: { from: asSaid(raw, m.groups.name), ...a } }]
+  }
+  for (const re of MAIL_ABOUT) {
+    const m = re.exec(t)
+    if (!m) continue
+    const a = about(m)
+    return a ? [{ name: 'read_emails', args: a }] : null
+  }
+  if (MAIL_NEW.some((re) => re.test(t))) return [{ name: 'read_emails', args: { unread_only: true } }]
+  if (MAIL_LATEST.some((re) => re.test(t))) return [{ name: 'read_emails', args: {} }]
+  return null
+}
+
 /**
  * The tool calls for a plain English look-up, or null when the model should read the request.
  * `tools`: the tools this device offers (a call is only made to one of them).
@@ -131,6 +205,8 @@ const PRONOUN = /^(he|she|they|him|her|them)$/
 export function directCalls (text, { tools = [], now = new Date(), friends = [], lastFriend = null, lastDay = null } = {}) {
   const raw = String(text || '')
   if (!raw.trim() || raw.length > 120) return null
+  const mail = mailCalls(raw, { tools })
+  if (mail) return mail
   let t = clean(raw)
   if (!t || /\b(and|then|also|but|or|send|text|tell|email|call|remind|book|add|move|cancel|change|save|delete)\b/.test(t)) return null
   const has = (n) => tools.includes(n)

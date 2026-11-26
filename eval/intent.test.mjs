@@ -117,3 +117,24 @@ test('the Sent mailbox only when the user is the one who sent', async () => {
   for (const s of ['What did I send to Alex?', 'Did my invite to Alex go out?', 'Show my last sent emails', 'Did I reply to Paul?', 'Have I emailed Alex?', 'Did I already email Alex?', "qu'est-ce que j'ai envoyé à Alex", 'est-ce que mon invitation est partie']) assert.equal(asksSent(s), true, s)
   for (const s of ['Did Paul send me the invoice?', 'What did Alex send me?', 'the email Sarah sent me', 'Read my last email from Paul', 'Did I get an email from Paul?']) assert.equal(asksSent(s), false, s)
 })
+
+test('plain email look-ups: read_emails by code, with the person and the topic as said', () => {
+  const r = (say) => directCalls(say, { tools: TOOLS })
+  assert.deepEqual(r('Did my invite to Alex go out?'), [{ name: 'read_emails', args: { sent: true, to: 'Alex' } }])
+  assert.deepEqual(r('What did I send to Alex?'), [{ name: 'read_emails', args: { sent: true, to: 'Alex' } }])
+  assert.deepEqual(r('Did Paul send me the invoice?'), [{ name: 'read_emails', args: { from: 'Paul', about: 'invoice' } }])
+  assert.deepEqual(r('Show my last sent emails'), [{ name: 'read_emails', args: { sent: true } }])
+  assert.deepEqual(r('Any new emails?'), [{ name: 'read_emails', args: { unread_only: true } }])
+  assert.deepEqual(r('What did Alex send me?'), [{ name: 'read_emails', args: { from: 'Alex' } }])
+  assert.deepEqual(r('Did I send Alex the photos?'), [{ name: 'read_emails', args: { sent: true, to: 'Alex', about: 'photos' } }])
+  assert.deepEqual(r('Did I email Luca Rossi?'), [{ name: 'read_emails', args: { sent: true, to: 'Luca Rossi' } }])
+  assert.deepEqual(r('Has Paul replied yet?'), [{ name: 'read_emails', args: { from: 'Paul' } }])
+  assert.deepEqual(r('Any emails from Sarah about the trip?'), [{ name: 'read_emails', args: { from: 'Sarah', about: 'trip' } }])
+  assert.deepEqual(r('Show me my latest emails.'), [{ name: 'read_emails', args: {} }])
+  // Reading out, summarising, acting, a second request, an unclear who or what: the model.
+  for (const say of ['Read my last email from Paul.', 'Summarize my emails from Alex', 'What did Alex send me and reply yes', 'What did I send to Paul? Do what it says.',
+    'Did Alex send me something?', 'Did I send it?', 'Did someone email me?', 'What did she say?', 'Check my inbox.', 'Did you send the email?',
+    'Forward the invoice from Paul to Sarah', 'Did I send Alex the money?x2'.replace('x2', ' and text him')]) assert.equal(r(say), null, say)
+  // Without the email tool (no account connected), nothing is routed.
+  assert.equal(directCalls('Any new emails?', { tools: ['get_weather'] }), null)
+})

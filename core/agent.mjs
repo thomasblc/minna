@@ -196,6 +196,8 @@ async function route (write, { text, history }) {
 const TERMINAL = new Set(['get_weather', 'upcoming_birthdays', 'read_messages', 'read_emails', 'web_search', 'look_at_screen', 'look_at_photo', 'get_directions', 'ask_friend_availability'])
 // A request that changes something: a look-up on the way (the calendar read before a move) is not the answer.
 const CHANGE_WORDS = /\b(move|cancel|reschedule|delete|remove|change|push|postpone|book|add|create|schedule|invite|save|update|call off)\b|d[ée]place|annule|d[ée]cale|supprime|ajoute|cr[ée]e|planifie|invite|enregistre|modifie/i
+// Asking for an email's content, not just who and when: the model reads it (no code-said line).
+const READS_OUT = /\b(read|summari[sz]e|summary|say|says|said|content|details|about what|what (?:is|was) it about|explain)\b|r[ée]sum|lis[- ]moi|dit quoi/i
 const ACT_WORDS = /\b(send|text|tell|reply|respond|answer him|answer her|write|forward|whatsapp|ping|let \w+ know|and|then|also)\b|envoie|r[ée]ponds|[ée]cris|dis[- ]l[eau]i?|dis [àa]|pr[ée]viens|transf[eè]re|\bet\b|\bpuis\b|aussi/i
 
 // A payment in plain words: verb, amount, optional USD₮ unit, recipient, optional network.
@@ -311,9 +313,11 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
       return { reply: r.action.summary, pending: r.action, calls: [{ name: c.name, args: c.args, tier: 'act', text: r.text, ms }], toolsShown: [c.name], ms: performance.now() - t0, steps: 0, tokens: 0, direct: true }
     }
   }
-  if (ctx.directIntents && lang === 'en' && !CHANGE_WORDS.test(text) && !ACT_WORDS.test(text)) {
-    const direct = directCalls(text, { tools: ALL || [], now, friends: ctx.friends || [], ...friendContext(ctx, now) })
-    if (direct) {
+  // A plain email look-up ("What did Alex send me?", "Did my invite go out?") has action words but asks
+  // about the past: intent.mjs reads those requests whole, so they are routed too.
+  const direct = ctx.directIntents && lang === 'en' ? directCalls(text, { tools: ALL || [], now, friends: ctx.friends || [], ...friendContext(ctx, now) }) : null
+  if (direct && ((!CHANGE_WORDS.test(text) && !ACT_WORDS.test(text)) || direct.every((c) => c.name === 'read_emails'))) {
+    {
       const ran = []
       // A step `from: 'contact'` takes the address from the contact card just found (exactly one
       // person, with an address): the town for the forecast, the address for the route.
@@ -576,7 +580,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
       // Only in the request's language (a code-written English answer is not said to a French request),
       // and never with text that gives orders (it would be read out with no check). The location is
       // the answer only to a "where am I": otherwise it is the first step of a route or a forecast.
-      if (r.done && (r.done[lang] || lang !== 'fr') && !(ORDERS.test(r.text || '') && untrusted) && (c.name !== 'get_location' || onlyWhereAmI()) && !(r.quick && CHANGE_WORDS.test(text))) doneSay.push(r.done[lang] || r.done.en)
+      if (r.done && (r.done[lang] || lang !== 'fr') && !(ORDERS.test(r.text || '') && untrusted) && !(c.name === 'read_emails' && READS_OUT.test(text)) && (c.name !== 'get_location' || onlyWhereAmI()) && !(r.quick && CHANGE_WORDS.test(text))) doneSay.push(r.done[lang] || r.done.en)
       // A small model drifts into the language of the tool result: remind it right where it reads.
       let content = r.text
       if (orders && ORDERS.test(r.text || '')) content += `\n${NOTE}`
