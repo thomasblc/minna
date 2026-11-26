@@ -171,11 +171,19 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   const peers = new Map() // publicKeyHex -> { conn, send, near }
   const contactRequests = new Map() // requestId -> { pk, peerId, send, at, timer } (waiting for Share)
   const CONTACT_MS = 2 * 60e3
+  // A friend's Jarvis may ask at most ASK_MAX things a minute (free/busy, free hours, notes), and a new
+  // contact request only CONTACT_COOLDOWN_MS after the last one was answered: no nagging until Share.
+  const ASK_MAX = 10
+  const CONTACT_COOLDOWN_MS = 60e3
+  const askTimes = new Map() // publicKeyHex -> times of recent asks
+  const lastContact = new Map() // publicKeyHex -> when its last contact request ended
+  const tooMany = (pk) => { const t = now(); const recent = (askTimes.get(pk) || []).filter((x) => t - x < 60e3); recent.push(t); askTimes.set(pk, recent); return recent.length > ASK_MAX }
   // The user's answer to a contact request: a valid email (Share) or null (Don't share, or expired).
   const answerContact = (requestId, email) => {
     const r = contactRequests.get(requestId)
     if (!r) return false
     cancel(r.timer); contactRequests.delete(requestId)
+    lastContact.set(r.pk, now())
     const e = validEmail(email)
     if (known(r.pk)) r.send({ type: 'answer', id: r.peerId, intent: 'contact_request', shared: !!e, ...(e ? { email: e } : {}) })
     return !!e
@@ -292,6 +300,8 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       return
     }
     if (!known(pk)) return
+    // Too many questions from one friend in a minute: refused without a word (and no chat line).
+    if (msg.type === 'ask' && tooMany(pk)) { send({ type: 'answer', id: msg.id, intent: msg.intent, refused: true }); return }
     if (msg.type === 'ask' && msg.intent === 'free_busy') {
       const when = whenToken(msg.when)
       const slots = busy(when)
@@ -309,7 +319,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     } else if (msg.type === 'ask' && msg.intent === 'contact_request') {
       // A friend asks for this user's email (to send an invitation). Nothing leaves without the user's
       // tap on Share; one open request per friend; it expires after CONTACT_MS.
-      if (msg.field !== 'email' || [...contactRequests.values()].some((r) => r.pk === pk)) { send({ type: 'answer', id: msg.id, intent: 'contact_request', shared: false }); return }
+      if (msg.field !== 'email' || [...contactRequests.values()].some((r) => r.pk === pk) || now() - (lastContact.get(pk) ?? -Infinity) < CONTACT_COOLDOWN_MS) { send({ type: 'answer', id: msg.id, intent: 'contact_request', shared: false }); return }
       const requestId = crypto.randomUUID()
       const r = { pk, peerId: String(msg.id || '').slice(0, 64), send, at: now() }
       r.timer = later(() => answerContact(requestId, null), CONTACT_MS)

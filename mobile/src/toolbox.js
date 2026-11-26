@@ -432,17 +432,26 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       if (!cal) return { text: 'No calendar on this phone can be written. Tell the user.' }
       // People to invite: their email from the contacts, found in code.
       const invitees = []; const missing = []
-      const names = (Array.isArray(people) ? people : [people]).map(String).filter((n) => n.trim())
+      // At most 3 people, each once (an injected or confused call cannot fan out or repeat).
+      const names = [...new Map((Array.isArray(people) ? people : [people]).map(String).map((n) => n.trim()).filter(Boolean).map((n) => [n.toLowerCase(), n])).values()].slice(0, 3)
+      // Friends with their own Jarvis and no email here: their phones are asked at the same time.
+      const known = await friends?.list?.().catch(() => ({ friends: [] })) || { friends: [] }
+      const asked = new Map()
+      for (const n of names) {
+        const f = matchContacts(n, await contacts().catch(() => []))
+        if (!f[0]?.emails[0] && f.length <= 1 && known.friends?.some((x) => x.name.toLowerCase() === n.toLowerCase())) {
+          ctx?.onStatus?.(`Waiting for ${n} to share an email`)
+          asked.set(n, friends.ask(n, 'contact_request', { field: 'email' }, 125000).catch(() => ({ error: 'not reachable' })))
+        }
+      }
       for (const n of names) {
         const f = matchContacts(n, await contacts().catch(() => []))
         if (f.length > 1) return { text: `${f.length} contacts match "${n}": ${f.map((c) => c.name).join(', ')}. Ask the user which one.`, options: f.slice(0, 5).map((c) => c.name) }
         if (f[0]?.emails[0]) { invitees.push({ name: f[0].name, email: f[0].emails[0] }); continue }
-        // A friend with their own Jarvis and no email here: their phone asks them to share it (a card
+        // A friend with their own Jarvis and no email here: their phone asked them to share it (a card
         // they tap, 2 minutes); only a checked email address comes back.
-        const fr = friends ? friends.find?.(n) : null
-        if (fr || (friends && (await friends.list().catch(() => ({ friends: [] }))).friends?.some((x) => x.name.toLowerCase() === String(n).toLowerCase()))) {
-          ctx?.onStatus?.(`Waiting for ${n} to share an email`)
-          const r = await friends.ask(n, 'contact_request', { field: 'email' }, 125000)
+        if (asked.has(n)) {
+          const r = await asked.get(n)
           if (r.email) { invitees.push({ name: String(r.name || n).slice(0, 40), email: r.email }); continue }
           missing.push(r.error ? `${n}'s Jarvis is not reachable` : `${n} did not share an email`); continue
         }

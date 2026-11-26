@@ -106,10 +106,10 @@ else if (arg('llm', '')) {
 // Fails closed: until the test calendar exists (or if it cannot be made) the test sees no calendar, never the real one.
 if (arg('pim', '') === 'test') setState('pim.test', { calendarId: -1, until: Date.now() + 3 * 36e5 }), (Platform.OS === 'ios' ? calAccess(true) : Promise.resolve()).then(() => testCalendar()).then((id) => { setState('pim.test', { calendarId: id, until: Date.now() + 3 * 36e5 }); log(`PIM test calendar ${id}`) }).catch((e) => log(`PIM test calendar failed ${e?.message || e}`))
 else if (arg('pim', '') === 'off') setState('pim.test', null)
-// --me-email=<address>: the address this phone shares with a friend who asks (no mail account needed).
-if (arg('me-email', '')) { try { setState('me.email', validEmail(decodeURIComponent(arg('me-email', '')))) } catch {} }
 // Test mode ends by itself 3 hours after the test started.
 else if (getState('pim.test', null)?.until && Date.now() > getState('pim.test', null).until) setState('pim.test', null)
+// --me-email=<address>: the address this phone shares with a friend who asks (no mail account needed).
+if (arg('me-email', '')) { try { setState('me.email', validEmail(decodeURIComponent(arg('me-email', '')))) } catch {} }
 if (arg('images', '') === 'auto') setState('images.cfg', null)
 else if (arg('images', '')) {
   const cfg = {}
@@ -364,7 +364,7 @@ async function phoneAnswer ({ system, user, onDelta = null, onRequest = null, pr
 const toolbox = createPhoneToolbox({ mail: mailBox, friends: friendsBox })
 // Tools a request may use now: no email tools until an account is connected (BotPsy would try them).
 // Tools whose results are other people's data (messages, contacts, the screen): logged as a length only.
-const PRIVATE = new Set(['wallet_balance', 'send_crypto', 'read_messages', 'read_emails', 'find_contact', 'upcoming_birthdays', 'look_at_screen', 'look_at_photo', 'get_location', 'read_calendar', 'save_contact', 'create_event', 'change_event'])
+const PRIVATE = new Set(['friend_free_slots', 'ask_friend_availability', 'wallet_balance', 'send_crypto', 'read_messages', 'read_emails', 'find_contact', 'upcoming_birthdays', 'look_at_screen', 'look_at_photo', 'get_location', 'read_calendar', 'save_contact', 'create_event', 'change_event'])
 // A request that stands on its own goes to the model with no history: with the last answers in view,
 // BotPsy copied them ("16 minutes away") instead of calling the tool (5 of 20 requests on the iPhone,
 // 2026-11-18), and every past message is read again before the answer (seconds on a phone CPU).
@@ -447,9 +447,10 @@ export default function App () {
     friendsBox.onContactRequest = (reqs) => {
       for (const r of reqs) {
         const email = myEmail()
-        add({ k: 'share', requestId: r.requestId, from: String(r.from || 'A friend').slice(0, 40), email, expiresAt: r.expiresAt })
         log('FRIENDS contact request received')
-        if (!email) friendsBox.respondContact(r.requestId, null).catch(() => {})
+        // No address to share on this phone: declined at once, no card to dismiss.
+        if (!email) { friendsBox.respondContact(r.requestId, null).catch(() => {}); continue }
+        add({ k: 'share', requestId: r.requestId, from: String(r.from || 'A friend').slice(0, 40), email, expiresAt: r.expiresAt })
       }
     }
   }, [])
