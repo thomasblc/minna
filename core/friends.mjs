@@ -209,6 +209,8 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     name,
     publicKey: id.publicKey,
     list: () => friends.map((f) => ({ name: f.name, theirName: f.theirName || null, online: peers.has(f.publicKey) })),
+    /** How many invites are still open (an invite closes once its friend proved it, new or known). */
+    openInvites: () => invites.size,
     // Exact name, or the first word of a name only when exactly one friend has it ("Sarah" for "Sarah Lee").
     find: (q) => {
       const n = String(q).toLowerCase().trim()

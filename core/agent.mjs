@@ -284,7 +284,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
     }
   }
   if (ctx.directIntents && lang === 'en' && !CHANGE_WORDS.test(text) && !ACT_WORDS.test(text)) {
-    const direct = directCalls(text, { tools: ALL || [], now })
+    const direct = directCalls(text, { tools: ALL || [], now, friends: ctx.friends || [] })
     if (direct) {
       const ran = []
       // A step `from: 'contact'` takes the address from the contact card just found (exactly one

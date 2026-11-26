@@ -1105,14 +1105,15 @@ export default function App () {
         let name
         if (arg('friends-invite', '')) {
           name = decodeURIComponent(arg('friends-invite', ''))
-          const before = (await friendsBox.list()).friends.length
           const code = await friendsBox.invite(name)
+          const open = (await friendsBox.list()).openInvites
           dropCode(); putCode(code)
           setTimeout(dropCode, 10 * 60e3)
           log(`FRIENDS invite ready in ${Date.now() - t0} ms (${code.length} chars, in friends-invite-code)`)
           for (let i = 0; i < 300; i++) {
             await new Promise((r) => setTimeout(r, 1000))
-            if ((await friendsBox.list()).friends.length > before) break
+            // Paired once our invite is used: a new friend, or a known one pairing again.
+            if ((await friendsBox.list()).openInvites < open) break
           }
           dropCode()
           log(`FRIENDS paired after ${Date.now() - t0} ms`)

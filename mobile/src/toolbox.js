@@ -538,7 +538,8 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       // put that content in `when` and send it to a peer.
       const r = await friends.ask(friend, 'free_busy', { when: whenToken(when) })
       if (r.error) return { text: r.error, error: !/not reachable|did not answer/.test(r.error) }
-      return { text: friendAnswer(String(r.name || friend).slice(0, 40), when, r.answer) }
+      const said = friendAnswer(String(r.name || friend).slice(0, 40), when, r.answer)
+      return { text: said, ...quick(said) }
     },
 
     async generate_image ({ prompt }) {

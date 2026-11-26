@@ -90,3 +90,11 @@ test('the weather or the way through a contact: find_contact, then the tool fill
   assert.deepEqual(route("How do I walk to my mom's house?"), [{ name: 'find_contact', args: { name: 'my mom' } }, { name: 'get_directions', from: 'contact', args: { mode: 'walking' } }])
   assert.deepEqual(route("Take me to Luca Rossi's place."), [{ name: 'find_contact', args: { name: 'Luca Rossi' } }, { name: 'get_directions', from: 'contact', args: {} }])
 })
+
+test('a friend\'s Jarvis by name, only for a name on the friends list', () => {
+  const T = [...TOOLS, 'ask_friend_availability']
+  assert.deepEqual(directCalls('Is iPhone free tomorrow at 3 pm?', { tools: T, friends: ['iPhone'] }), [{ name: 'ask_friend_availability', args: { friend: 'iPhone', when: 'tomorrow at 3 pm' } }])
+  assert.deepEqual(directCalls('Is Marc busy on Friday', { tools: T, friends: ['Marc'] }), [{ name: 'ask_friend_availability', args: { friend: 'Marc', when: 'on Friday' } }])
+  assert.equal(directCalls('Is Sarah free tomorrow?', { tools: T, friends: ['Marc'] }), null)
+  assert.equal(directCalls('Is Marc free tomorrow and text him', { tools: T, friends: ['Marc'] }), null)
+})

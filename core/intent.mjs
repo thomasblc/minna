@@ -116,11 +116,15 @@ const VIA_CONTACT_ROUTE = [
   new RegExp(`^how (?:long|far)(?: is it| does it take| would it take(?: me)?| will it take(?: me)?)?(?: to (?<verb>walk|drive|bike|cycle|get|go))? to ${NAME}'s ${HOME}${BY}$`)
 ]
 
+// A friend's Jarvis, by name: "is Marc free tomorrow at 3 pm", "is Marc busy on Friday". Only for a
+// name on the friends list (ctx.friends); a contact who is not a friend goes to the model.
+const FRIEND_FREE = /^(?:is|are) (?<name>[a-z][a-z.'-]*(?: [a-z][a-z.'-]*){0,2}) (?:free|busy|available)(?: (?<when>.{2,40}))?$/
+
 /**
  * The tool calls for a plain English look-up, or null when the model should read the request.
  * `tools`: the tools this device offers (a call is only made to one of them).
  */
-export function directCalls (text, { tools = [], now = new Date() } = {}) {
+export function directCalls (text, { tools = [], now = new Date(), friends = [] } = {}) {
   const raw = String(text || '')
   if (!raw.trim() || raw.length > 120) return null
   let t = clean(raw)
@@ -132,6 +136,11 @@ export function directCalls (text, { tools = [], now = new Date() } = {}) {
   const when = tm ? tm[1] : ''
   const bare = tm ? (t.slice(0, tm.index) + t.slice(tm.index + tm[0].length)).replace(/\s+/g, ' ').trim() : t
 
+  if (has('ask_friend_availability') && friends.length) {
+    const m = FRIEND_FREE.exec(t)
+    const friend = m && friends.find((f) => String(f).toLowerCase() === m.groups.name)
+    if (friend) return [{ name: 'ask_friend_availability', args: { friend, when: m.groups.when ? asSaid(raw, m.groups.when) : 'now' } }]
+  }
   if (has('find_contact') && has('get_weather')) {
     for (const re of VIA_CONTACT_WEATHER) {
       const m = re.exec(bare)
