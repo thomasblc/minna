@@ -322,7 +322,14 @@ const friendsBox = {
   /** The calendar changed (or an hour passed): the friends' answers follow it. */
   async refreshBusy () { if (this.started) await bare.friendsStart(this.dir(), getState('me.name', 'Me'), await this.busy(), this.kept).catch(() => {}) },
   async ask (friend, intent, payload) { await this.start(); return bare.friendsAsk(friend, intent, payload) },
-  async list () { await this.start(); return bare.friendsList() },
+  // The worker hands each note out once (friendsList empties its queue): every caller goes through
+  // here and the notes always reach onNotes (the chat and the log), whoever asked for the list.
+  async list () {
+    await this.start()
+    const l = await bare.friendsList()
+    if (l.notes?.length) { try { this.onNotes?.(l.notes) } catch {} }
+    return l
+  },
   async invite (name) { await this.start(); return (await bare.friendsInvite(name)).code },
   async accept (code, name) { await this.start(); return (await bare.friendsAccept(code, name)).friend }
 }
@@ -400,10 +407,10 @@ export default function App () {
     try {
       const l = await friendsBox.list()
       setFriendList(l.friends); setState('friends.count', l.friends.length); setState('friends.names', l.friends.map((f) => f.name).filter(Boolean)); ctx.current.tools = toolsNow(); ctx.current.friends = getState('friends.names', [])
-      for (const n of l.notes) { add({ k: 'note', text: `${n.from}'s Jarvis: ${n.text}` }); log(`FRIENDS note received (${hide(n.text)})`) }
     } catch {}
   }
   useEffect(() => { const t = setInterval(() => { if (friendsBox.started) refreshFriends() }, 20000); return () => clearInterval(t) }, [])
+  useEffect(() => { friendsBox.onNotes = (notes) => { for (const n of notes) { add({ k: 'note', text: `${n.from}'s Jarvis: ${n.text}` }); log(`FRIENDS note received (${hide(n.text)})`) } } }, [])
   // The user names the friend (when inviting, or when adding a code): the other Jarvis never
   // chooses the name it is known by here.
   async function inviteFriend () {
