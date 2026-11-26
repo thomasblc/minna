@@ -129,7 +129,9 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     conn.on('close', () => { if (peers.get(pk)?.conn === conn) peers.delete(pk) })
     if (known(pk)) { peers.set(pk, { conn, send }); onLog({ kind: 'p2p', what: `Connected to ${friendName(pk)}'s Jarvis` }) }
     // A newcomer on an invite topic introduces itself with the proof.
-    send({ type: 'hello', name, publicKey: id.publicKey, proofs: pendingAccepts.map((s) => proofOf(s, id.publicKey)) })
+    // iproofs: this Jarvis proves it holds the secrets of its own open invites, so a friend who
+    // accepted one of them can keep that topic (and a crafted code naming us cannot be kept).
+    send({ type: 'hello', name, publicKey: id.publicKey, proofs: pendingAccepts.map((s) => proofOf(s, id.publicKey)), iproofs: [...invites.keys()].map((s) => proofOf(s, id.publicKey)) })
   })
 
   // A name nobody else has: "Sarah", then "Sarah 2".
@@ -155,6 +157,14 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
           const f = friends.find((x) => x.publicKey === pk)
           f.topics = [...new Set([...(f.topics || [f.topic]), hex(topicOf(again))])]; save()
           onLog({ kind: 'p2p', what: `${friendName(pk)}'s Jarvis paired again` })
+        }
+        // The other side of it: we accepted a new invite from this known friend, and they prove they
+        // made it. Its topic is kept with the old ones, so both phones share it after a restart.
+        const theirs = pendingAccepts.find((s) => (msg.iproofs || []).includes(proofOf(s, pk)))
+        if (theirs && msg.publicKey === pk) {
+          const f = friends.find((x) => x.publicKey === pk)
+          const t = hex(topicOf(theirs))
+          if (!(f.topics || [f.topic]).includes(t)) { f.topics = [...new Set([...(f.topics || [f.topic]), t])]; save() }
         }
       }
       if (!known(pk)) {
@@ -225,7 +235,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       // a connection opens), so their invite closes.
       if (!known(k)) { friends.push({ name: localName(myName, n), theirName: String(n || '').slice(0, 40), publicKey: k, topic: hex(topicOf(s)), added: new Date().toISOString() }); save() }
       pendingAccepts.push(s)
-      peers.get(k)?.send({ type: 'hello', name, publicKey: id.publicKey, proofs: [proofOf(s, id.publicKey)] })
+      peers.get(k)?.send({ type: 'hello', name, publicKey: id.publicKey, proofs: [proofOf(s, id.publicKey)], iproofs: [...invites.keys()].map((x) => proofOf(x, id.publicKey)) })
       swarm.join(topicOf(s), { server: true, client: true })
       await swarm.flush().catch(() => {})
       return friends.find((f) => f.publicKey === k)?.name || n

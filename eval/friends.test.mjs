@@ -73,3 +73,21 @@ test('"when" keeps a time and drops a code', () => {
   assert.equal(whenToken('tomorrow at 3 pm'), 'tomorrow at 3 pm')
   assert.equal(whenToken('the code is 482913'), 'soon')
 })
+
+test('the inviter lost its list but kept its key: both sides end on a shared topic', async () => {
+  // B knows A (old topic aa). A, with an empty list, invites B; B accepts; A's hello proves the secret.
+  const a = jarvis('A')
+  const code = await a.f.invite('Bob')
+  const b = jarvis('B', [{ name: 'A', publicKey: a.f.publicKey, topic: 'aa' }])
+  await b.f.accept(code)
+  const s = secretOf(code)
+  const t = crypto.createHash('sha256').update(`jarvis-friends:${s}`).digest('hex')
+  connect(b.swarm(), a.f.publicKey, { type: 'hello', name: 'A', publicKey: a.f.publicKey, proofs: [], iproofs: [proof(s, a.f.publicKey)] })
+  assert.deepEqual(b.files.friends[0].topics, ['aa', t])
+  // A crafted code naming A with someone else's secret: A cannot prove it, nothing is kept.
+  const c = jarvis('C', [{ name: 'A', publicKey: a.f.publicKey, topic: 'aa' }])
+  const fake = `jarvis1:${Buffer.from(JSON.stringify({ s: crypto.randomBytes(32).toString('hex'), k: a.f.publicKey, n: 'A' })).toString('base64url')}`
+  await c.f.accept(fake)
+  connect(c.swarm(), a.f.publicKey, { type: 'hello', name: 'A', publicKey: a.f.publicKey, proofs: [], iproofs: [proof(s, a.f.publicKey)] })
+  assert.deepEqual(c.files.friends, [{ name: 'A', publicKey: a.f.publicKey, topic: 'aa' }])
+})
