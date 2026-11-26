@@ -26,6 +26,8 @@ public class JarvisNativeModule: Module {
         }
         JarvisLog.write("BACKUP excluded: Documents \(flag(docs)), .qvac/kv-cache \(flag(docs.appendingPathComponent(".qvac/kv-cache")))")
         JarvisKeys.dropStale(docs)
+        // --friends-rotate (a test launch from a paired Mac): a new friends identity at this start.
+        if ProcessInfo.processInfo.arguments.contains("--friends-rotate") { JarvisKeys.rotate(docs) }
       }
       JarvisLog.dropOld()
     }
@@ -488,6 +490,36 @@ enum JarvisKeys {
       if s == errSecSuccess { JarvisLog.write("KEYS friends identity from an earlier install removed") }
     }
     UserDefaults.standard.set(true, forKey: mark)
+  }
+
+  // Rotation: the kept identity and any plaintext copy go before JS starts, so friendsBox finds none
+  // and keeps the one the worker makes (never written to a file). The friends list goes too: every
+  // friend paired the old key, so each pairing is made again from scratch (re-pairing over a stale
+  // entry skips saving the new topic). Friends still trust the old key until they remove it on their
+  // side (core/friends.mjs has no remove yet): a leaked old key stays usable against them until then.
+  // Logs the first 8 hex of the old public key only, never the secret.
+  static func rotate(_ docs: URL) {
+    let fm = FileManager.default
+    let p2p = docs.appendingPathComponent("p2p")
+    let file = p2p.appendingPathComponent("identity.json")
+    let friendsFile = p2p.appendingPathComponent("friends.json")
+    let pkOf = { (d: Data) -> String? in
+      ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?["publicKey"] as? String
+    }
+    var old = "none"
+    do {
+      if let json = try load(), let pk = pkOf(Data(json.utf8)) { old = String(pk.prefix(8)) }
+      else if let d = fm.contents(atPath: file.path), let pk = pkOf(d) { old = String(pk.prefix(8)) + " (plaintext file)" }
+    } catch { old = "unreadable" }
+    let s = SecItemDelete(base as CFDictionary)
+    let gone = { (u: URL) -> String in
+      guard fm.fileExists(atPath: u.path) else { return "absent" }
+      try? fm.removeItem(at: u)
+      return fm.fileExists(atPath: u.path) ? "NOT removed" : "removed"
+    }
+    let plain = gone(file), list = gone(friendsFile)
+    for k in ["friends.count", "friends.names"] { UserDefaults.standard.removeObject(forKey: "jarvis." + k) }
+    JarvisLog.write("KEYS rotate: old \(old), keychain \(s == errSecSuccess ? "removed" : s == errSecItemNotFound ? "empty" : "error \(s)"), plaintext file \(plain), friends list \(list)")
   }
 
   static func save(_ json: String, replace: Bool) -> String? {
