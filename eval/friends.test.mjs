@@ -1,0 +1,64 @@
+// Friends' Jarvis pairing (core/friends.mjs) with a stand-in swarm: invites, proofs, the firewall.
+//   node --test eval/friends.test.mjs
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import { createFriends, whenToken } from '../core/friends.mjs'
+
+class FakeSwarm extends EventEmitter {
+  constructor (opts) { super(); this.firewall = opts.firewall; this.joined = [] }
+  join (topic) { this.joined.push(Buffer.from(topic).toString('hex')) }
+  async flush () {}
+  destroy () {}
+}
+const hcrypto = { keyPair: () => ({ publicKey: crypto.randomBytes(32), secretKey: crypto.randomBytes(64) }) }
+function jarvis (name, friends = []) {
+  const files = { friends }
+  let swarm
+  class S extends FakeSwarm { constructor (o) { super(o); swarm = this } }
+  const f = createFriends({ name, store: { read: (n) => files[n] ?? null, write: (n, v) => { files[n] = v } }, deps: { crypto, Hyperswarm: S, hcrypto } })
+  return { f, swarm: () => swarm, files }
+}
+// A connection from `pk` that says `msg`, through the stand-in swarm.
+function connect (swarm, pkHex, msg) {
+  const conn = new EventEmitter(); conn.remotePublicKey = Buffer.from(pkHex, 'hex'); conn.write = () => {}
+  swarm.emit('connection', conn, {})
+  conn.emit('data', Buffer.from(JSON.stringify(msg) + '\n'))
+}
+const proof = (s, pk) => crypto.createHmac('sha256', Buffer.from(s, 'hex')).update(pk).digest('hex')
+const secretOf = (code) => JSON.parse(Buffer.from(code.slice('jarvis1:'.length), 'base64url').toString()).s
+
+test('a stranger is refused unless an invite is open, and the invite closes once used', async () => {
+  const a = jarvis('A')
+  const b = hcrypto.keyPair(); const bpk = b.publicKey.toString('hex')
+  assert.equal(a.swarm().firewall(b.publicKey), true) // refused
+  const code = await a.f.invite('Bob')
+  assert.equal(a.swarm().firewall(b.publicKey), false) // the newcomer may prove the invite
+  connect(a.swarm(), bpk, { type: 'hello', name: 'B', publicKey: bpk, proofs: [proof(secretOf(code), bpk)] })
+  assert.deepEqual(a.f.list().map((x) => x.name), ['Bob'])
+  const c = hcrypto.keyPair()
+  assert.equal(a.swarm().firewall(c.publicKey), true) // invite used: strangers refused again
+})
+test('a friend already known who pairs again closes the invite and takes the new topic', async () => {
+  const b = hcrypto.keyPair(); const bpk = b.publicKey.toString('hex')
+  const a = jarvis('A', [{ name: 'Bob', publicKey: bpk, topic: 'old' }])
+  const code = await a.f.invite('Bob')
+  connect(a.swarm(), bpk, { type: 'hello', name: 'B', publicKey: bpk, proofs: [proof(secretOf(code), bpk)] })
+  assert.equal(a.f.list().length, 1)
+  assert.notEqual(a.files.friends[0].topic, 'old')
+  const c = hcrypto.keyPair()
+  assert.equal(a.swarm().firewall(c.publicKey), true) // the invite is closed: no stranger gets in
+})
+test('accepting an invite from a friend already known moves to the new topic', async () => {
+  const a = jarvis('A')
+  const code = await a.f.invite('Bob')
+  const b = jarvis('B', [{ name: 'A', publicKey: a.f.publicKey, topic: 'old' }])
+  await b.f.accept(code)
+  assert.equal(b.f.list().length, 1)
+  assert.notEqual(b.files.friends[0].topic, 'old')
+})
+test('"when" keeps a time and drops a code', () => {
+  assert.equal(whenToken('tomorrow at 3 pm'), 'tomorrow at 3 pm')
+  assert.equal(whenToken('the code is 482913'), 'soon')
+})

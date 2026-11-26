@@ -144,6 +144,18 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
 
   function handle (pk, msg, send) {
     if (msg.type === 'hello') {
+      // A friend already known who uses a new invite (paired again, after a reset on their side):
+      // the invite is closed and the meeting topic moves to the new one. Left open, the invite kept
+      // the firewall letting strangers in for the rest of the session.
+      if (known(pk)) {
+        const again = [...invites.keys()].find((s) => (msg.proofs || []).includes(proofOf(s, pk)))
+        if (again && msg.publicKey === pk) {
+          invites.delete(again)
+          const f = friends.find((x) => x.publicKey === pk)
+          f.topic = hex(topicOf(again)); save()
+          onLog({ kind: 'p2p', what: `${friendName(pk)}'s Jarvis paired again` })
+        }
+      }
       if (!known(pk)) {
         // Only an open invite's holder gets in: the proof is an HMAC of its key with the secret.
         const secret = [...invites.keys()].find((s) => (msg.proofs || []).includes(proofOf(s, pk)))
@@ -204,7 +216,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       const m = /^jarvis1:([\w-]+)$/.exec(String(code).trim())
       if (!m) throw new Error('Not a Jarvis invite')
       const { s, k, n } = JSON.parse(Buffer.from(m[1], 'base64url').toString())
-      if (!known(k)) { friends.push({ name: localName(myName, n), theirName: String(n || '').slice(0, 40), publicKey: k, topic: hex(topicOf(s)), added: new Date().toISOString() }); save() }
+      if (!known(k)) { friends.push({ name: localName(myName, n), theirName: String(n || '').slice(0, 40), publicKey: k, topic: hex(topicOf(s)), added: new Date().toISOString() }); save() } else { friends.find((f) => f.publicKey === k).topic = hex(topicOf(s)); save() } // paired again: the new topic
       pendingAccepts.push(s)
       swarm.join(topicOf(s), { server: true, client: true })
       await swarm.flush().catch(() => {})
