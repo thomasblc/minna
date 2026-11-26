@@ -112,3 +112,8 @@ test('when a friend is free, then booking with them, in the conversation\'s cont
   assert.equal(friendBooking('Book 5 pm with Bob and send him an invite', ctx), null)
   assert.equal(friendBooking('Book 5 pm with Alex and send him an invite', { ...ctx, lastDay: null }), null) // which day?
 })
+test('the Sent mailbox only when the user is the one who sent', async () => {
+  const { asksSent } = await import('../core/tools.mjs')
+  for (const s of ['What did I send to Alex?', 'Did my invite to Alex go out?', 'Show my last sent emails', 'Did I reply to Paul?', 'Have I emailed Alex?', 'Did I already email Alex?', "qu'est-ce que j'ai envoyé à Alex", 'est-ce que mon invitation est partie']) assert.equal(asksSent(s), true, s)
+  for (const s of ['Did Paul send me the invoice?', 'What did Alex send me?', 'the email Sarah sent me', 'Read my last email from Paul', 'Did I get an email from Paul?']) assert.equal(asksSent(s), false, s)
+})

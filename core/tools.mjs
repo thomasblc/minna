@@ -256,7 +256,9 @@ function compactDef (n) {
 }
 // The Sent mailbox only when the user's own words are about sending ("what did I send", "did it go
 // out", "my sent emails"): a small model filled sent/to for "read my last email from Paul".
-export const asksSent = (heard) => /\b(sent|send|did i (?:email|write|mail)|go(?:ne)? out|went out|outbox)\b/i.test(String(heard || ''))
+// The user is the one who sent ("what did I send", "did I reply to Paul", "my sent emails", "did my
+// invite go out", "j'ai envoyé", "est partie"); "did Paul send me ..." is about the inbox.
+export const asksSent = (heard) => /\bdid (?:i|we) (?:already |ever )?(?:send|email|e-mail|mail|write|reply|answer)\b|\b(?:i|we)\b[^.?!]{0,25}\b(?:sent|send|emailed|e-mailed|mailed|wrote|written|replied|answered)\b|\bmy (?:last |latest |recent )?(?:sent|outgoing)\b|\bsent (?:mail|mails|emails?|folder|box|items)\b|\boutbox\b|\b(?:go|gone|went) out\b|j[' ]ai (?:envoy|écrit|ecrit|répondu|repondu)|\b(?:mes|les) (?:mails|e-mails|emails|courriels) envoy|\bparti(?:e|s|es)?\b/i.test(String(heard || ''))
 export const defsFor = (names, compact = false) => names.map((n) => (compact ? compactDef(n) : TOOLS[n].def))
 
 // Which tools a request needs is decided by a language model reading it (the writer, Qwen3.5),
