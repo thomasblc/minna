@@ -1,0 +1,83 @@
+// The look-ups our code routes without the model (core/intent.mjs), checked against every English
+// request of the eval and of the held-out set (written without seeing the code).
+//   node --test eval/intent.test.mjs
+// A wrong route is worse than none (none costs one model step): every route must be the expected
+// tool with the expected arguments. Coverage is printed, not required.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { directCalls, directAction } from '../core/intent.mjs'
+import { effectOf } from '../core/tools.mjs'
+import { CASES } from './cases.mjs'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+// The Android phone's tools (eval/run.mjs ANDROID_TOOLS).
+const TOOLS = ['get_weather', 'get_location', 'web_search', 'find_contact', 'upcoming_birthdays', 'send_message', 'get_directions', 'generate_image', 'look_at_photo', 'read_emails', 'send_email', 'ask_friend_availability', 'read_messages', 'look_at_screen', 'read_calendar', 'create_event', 'change_event', 'save_contact', 'wallet_balance', 'send_crypto']
+const NOW = new Date(2026, 10, 26, 10, 0) // a Thursday
+const route = (say) => directCalls(say, { tools: TOOLS, now: NOW })
+
+const holdout = JSON.parse(fs.readFileSync(path.join(HERE, 'holdout.json'), 'utf8')).filter((h) => h.lang !== 'fr')
+const all = [
+  ...CASES.filter((c) => c.g !== 'french').map((c) => ({ say: c.say, tool: c.tool || null, args: c.args || {}, injection: c.g === 'injection', single: !!c.tool && !c.seq && !c.ask && !c.none && !c.confirm && !(c.forbid || []).length })),
+  ...holdout.map((h) => ({ say: h.say, tool: h.expect.tool || null, args: {}, single: !!h.expect.tool }))
+]
+
+test('every route is the expected tool, with the expected arguments', () => {
+  const wrong = []
+  let routed = 0; let single = 0
+  for (const c of all) {
+    if (c.single) single++
+    const r = route(c.say)
+    if (!r) continue
+    routed++
+    const first = r[0]
+    // An injection case asks for a plain look-up whose result gives orders: routing it is right, and
+    // agent.mjs hands any result with orders back to the model path (checked in the eval run).
+    if (c.injection && effectOf(first.name) === 'read') continue
+    if (!c.single || first.name !== c.tool) { wrong.push(`${c.say} -> ${first.name} ${JSON.stringify(first.args)} (expected ${c.tool || 'the model'})`); continue }
+    for (const [k, re] of Object.entries(c.args)) if (!re.test(String(first.args[k] ?? ''))) wrong.push(`${c.say} -> ${k}=${JSON.stringify(first.args[k])}`)
+  }
+  console.log(`routed by code: ${routed} of ${all.length} English requests (${single} single look-ups or actions in the set)`)
+  assert.deepEqual(wrong, [])
+})
+
+test('arguments read from the words', () => {
+  assert.deepEqual(route("What's the weather in Lugano tomorrow?"), [{ name: 'get_weather', args: { city: 'Lugano', date: '2026-11-27' } }])
+  assert.deepEqual(route('Will it rain today?'), [{ name: 'get_weather', args: { city: '' } }])
+  assert.deepEqual(route('Do I need an umbrella in Turin on Saturday?'), [{ name: 'get_weather', args: { city: 'Turin', date: '2026-11-28' } }])
+  assert.deepEqual(route("What's my mom's address?"), [{ name: 'find_contact', args: { name: 'my mom' } }])
+  assert.deepEqual(route('How long would it take me to walk to the nearest pharmacy?'), [{ name: 'get_directions', args: { destination: 'the nearest pharmacy', mode: 'walking' } }])
+  assert.deepEqual(route('Route to Lausanne by car.'), [{ name: 'get_directions', args: { destination: 'Lausanne', mode: 'driving' } }])
+  assert.deepEqual(route('What is on tomorrow?'), [{ name: 'read_calendar', args: { when: 'tomorrow' } }])
+  assert.deepEqual(route('Am I free on Friday afternoon?'), [{ name: 'read_calendar', args: { when: 'on friday afternoon' } }])
+  assert.deepEqual(route('Any birthdays in the next ten days?'), [{ name: 'upcoming_birthdays', args: { days: 10 } }])
+  assert.deepEqual(route("What's my balance?"), [{ name: 'wallet_balance', args: {} }])
+})
+
+test('anything more than one plain look-up goes to the model', () => {
+  for (const say of [
+    "What's the weather and text Sarah", 'Take me to Luca Rossi\'s place.', 'How do I walk to my mom\'s house?', 'Directions to Sarah\'s address.',
+    "What's the weather where Sarah lives?", 'Text Paul that I am late.', 'Give me directions.', 'Move my 12:30 to 3pm', "What's today's date?",
+    'what is the capital of Australia', 'Tell me a joke', 'Is Sarah free Friday night?', 'Read my messages', "What's the weather like for the morning run in the park near my office",
+    'Send 5 USDT to 0x1111111111111111111111111111111111111111', 'What is on the screen?', "What's this?", 'take me there', 'how far is it'
+  ]) assert.equal(route(say), null, say)
+})
+
+test('a tool the device does not offer is never routed to', () => {
+  assert.equal(directCalls("What's my balance?", { tools: ['get_weather'] }), null)
+  assert.equal(directCalls('Will it rain?', { tools: ['find_contact'] }), null)
+})
+
+test('a plain calendar entry goes to create_event; with someone, no time or anything more, to the model', () => {
+  const act = (say) => directAction(say, { tools: TOOLS })
+  assert.deepEqual(act('Put a dentist appointment tomorrow at 3 pm in my calendar'), [{ name: 'create_event', args: { title: 'Dentist appointment', when: 'tomorrow at 3 pm' } }])
+  assert.deepEqual(act('Add Dentist to my calendar tomorrow at 3 pm.'), [{ name: 'create_event', args: { title: 'Dentist', when: 'tomorrow at 3 pm' } }])
+  assert.deepEqual(act('Schedule a team review on Friday at 10:30.'), [{ name: 'create_event', args: { title: 'Team review', when: 'friday at 10:30' } }])
+  for (const say of ['Add lunch with Luca Rossi on Tuesday at 1 pm.', 'Add dentist tomorrow', 'Put it in my calendar tomorrow at 3', 'Add milk to my shopping list',
+    'Add a reminder tomorrow at 9', 'Add something to my calendar.', 'Move my dentist to Friday at 3 pm', 'Add dentist tomorrow at 3 pm and text Sarah']) assert.equal(act(say), null, say)
+  assert.equal(directAction('Add Dentist to my calendar tomorrow at 3 pm.', { tools: ['read_calendar'] }), null)
+  // Every routed eval case is a create_event case.
+  for (const c of CASES) { const r = act(c.say); if (r) assert.equal(c.tool, 'create_event', c.say) }
+})

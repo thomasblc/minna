@@ -3,6 +3,7 @@
 import { shortlist, hinted, defsFor, tierOf, ROUTER, parseRoute } from './tools.mjs'
 import { systemPrompt, spoken } from './prompt.mjs'
 import { langOf } from './lang.mjs'
+import { directCalls, directAction } from './intent.mjs'
 
 const MAX_STEPS = 4
 const MAX_TOOL_CHARS = 2500 // a long web page or inbox would fill the context and slow every step
@@ -225,7 +226,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
   // was primed: the time is to the hour and the prompt is the one for this language.
   const seed = !allTools && ctx.cache ? ctx.cache.ready?.[cacheId(ctx, lang, now)] : null
   const messages = [
-    { role: 'system', content: systemPrompt({ now: ctx.cache ? hourOf(now) : now, place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, compact: !!ctx.compactTools, tools: allTools ? null : names, lang }) },
+    { role: 'system', content: systemPrompt({ now: promptNow(ctx, now), dateOnly: !!ctx.promptDay, place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, compact: !!ctx.compactTools, tools: allTools ? null : names, lang }) },
     ...history.slice(-6),
     { role: 'user', content: text }
   ]
@@ -258,6 +259,52 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
     const calls = [{ name: 'send_crypto', args, tier: 'act', text: r.text, ms: Math.round(performance.now() - t) }]
     if (r.action) return { reply: r.action.summary, pending: r.action, calls, toolsShown: ['send_crypto'], ms: performance.now() - t0, steps: 0, tokens: 0, direct: true }
     return { reply: r.refuse?.[lang] || r.refuse?.en || r.text, calls, toolsShown: ['send_crypto'], ms: performance.now() - t0, steps: 0, tokens: 0, direct: true }
+  }
+  // A plain English look-up (core/intent.mjs: the weather, a contact, a route, the calendar...) is
+  // routed by our code on a phone (ctx.directIntents): no model step, the tool's own sentence is the
+  // answer. Only when every result can be said as it is; otherwise (no such contact, two of them, an
+  // unknown city, text that gives orders) nothing is shown and the model reads the request as before.
+  // A plain calendar entry (a title, a day, a clock time, nobody invited) goes straight to create_event,
+  // which only shows the card: nothing is written before the user's yes. A model once read "put a
+  // dentist appointment tomorrow at 3 pm in my calendar" as a calendar question (iPhone, 2026-11-26).
+  // History does not matter here: these patterns only match a request that stands on its own (a
+  // pronoun such as "it" or "there" is never a title, a place or a name). The app sends history when
+  // a request has a pronoun ("how long would it take me to walk to...").
+  const entry = ctx.directIntents && lang === 'en' ? directAction(text, { tools: ALL || [] }) : null
+  if (entry) {
+    const [c] = entry
+    const t = performance.now()
+    const r = await toolbox.run(c.name, c.args, ctx)
+    ctx.trace?.(`direct ${c.name}: ${r.action ? 'card shown' : 'handed to the model'}`)
+    if (r.action && !r.error) {
+      const ms = Math.round(performance.now() - t)
+      emit({ t: 'tool', name: c.name, args: c.args, tier: 'act', text: r.text, error: false, ms })
+      return { reply: r.action.summary, pending: r.action, calls: [{ name: c.name, args: c.args, tier: 'act', text: r.text, ms }], toolsShown: [c.name], ms: performance.now() - t0, steps: 0, tokens: 0, direct: true }
+    }
+  }
+  if (ctx.directIntents && lang === 'en' && !CHANGE_WORDS.test(text) && !ACT_WORDS.test(text)) {
+    const direct = directCalls(text, { tools: ALL || [], now })
+    if (direct) {
+      const ran = []
+      for (const c of direct) {
+        const t = performance.now()
+        const r = await toolbox.run(c.name, c.args, ctx)
+        ran.push({ c, r, ms: Math.round(performance.now() - t) })
+        if (r.error || !r.done?.en || r.options?.length > 1 || ORDERS.test(r.text || '')) break
+      }
+      const ok = ran.length === direct.length && ran.every(({ r }) => !r.error && r.done?.en && !(r.options?.length > 1) && !ORDERS.test(r.text || ''))
+      ctx.trace?.(`direct ${direct.map((c) => c.name).join(',')}: ${ok ? 'answered by code' : 'handed to the model'}`)
+      if (ok) {
+        const calls = []
+        for (const { c, r, ms } of ran) {
+          calls.push({ name: c.name, args: c.args, tier: tierOf(c.name), text: r.text, ms })
+          emit({ t: 'tool', name: c.name, args: r.label ? { ...c.args, destination: r.label } : c.args, tier: tierOf(c.name), text: r.text, error: false, needs: r.needs || null, url: r.url || null, ms })
+          if (r.cards?.length) emit({ t: 'cards', name: c.name, cards: r.cards })
+          if (r.mapLater) ctx.later?.push(r.mapLater.then((map) => { if (map) emit({ t: 'map', name: c.name, map, url: r.url || null }) }).catch(() => {}))
+        }
+        return { reply: ran.map(({ r }) => r.done.en).join(' '), calls, toolsShown: direct.map((c) => c.name), ms: performance.now() - t0, steps: 0, tokens: 0, direct: true }
+      }
+    }
   }
   // Who a message goes to must come from the user: named now, named earlier in the conversation, or
   // found by a contact search for a name the user said. A small model otherwise fills an empty "to"
@@ -519,14 +566,20 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
 // new message. The brain must be loaded with cache_share_across_keys: true. The prefix is per
 // language and per hour (the time is in the prompt), so it is primed again when either changes.
 const hourOf = (d) => { const h = new Date(d); h.setMinutes(0, 0, 0); return h }
+// The time written in the prompt: the day only with ctx.promptDay (phones, the prompt then changes once
+// a day and its cache is read back from disk at launch), else the hour with a primed cache.
+const promptNow = (ctx, now) => (ctx.promptDay ? new Date(now.getFullYear(), now.getMonth(), now.getDate()) : ctx.cache ? hourOf(now) : now)
 // The key names the exact prompt (a hash of it): a changed prompt, place, hour or tool list gets a
 // new cache instead of a stale one under the same name.
 // The place in the system prompt. A phone sets ctx.promptPlace to the town only: the full street
 // changes as the user walks, and every change re-reads the whole prompt (16 s on a mid-range Android).
-const promptPlace = (ctx) => (ctx.promptPlace !== undefined ? ctx.promptPlace : ctx.place) || null
+// With ctx.promptDay (phones) there is no place at all: the first location fix after launch (a weather
+// request) changed the prompt and cost a 7 to 8 s re-read on the iPhone (2026-11-26). The tools find
+// where the user is themselves, and the eval has always run without a place.
+const promptPlace = (ctx) => (ctx.promptDay ? null : (ctx.promptPlace !== undefined ? ctx.promptPlace : ctx.place) || null)
 function cacheId (ctx, lang, now) {
   const names = ctx.tools || []
-  const text = systemPrompt({ now: hourOf(now), place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, compact: !!ctx.compactTools, tools: names.length ? names : null, lang }) + names.join(',')
+  const text = systemPrompt({ now: promptNow({ ...ctx, cache: true }, now), dateOnly: !!ctx.promptDay, place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, compact: !!ctx.compactTools, tools: names.length ? names : null, lang }) + names.join(',')
   let h = 2166136261
   for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0 }
   return `${lang}-${h.toString(36)}`
@@ -551,7 +604,7 @@ async function primeNow ({ sdk, modelId, ctx, lang, now, id }) {
   const key = `jarvis-prefix-${id}`
   const run = sdk.completion({
     modelId,
-    history: [{ role: 'system', content: systemPrompt({ now: hourOf(now), place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, compact: !!ctx.compactTools, tools: names, lang }) }],
+    history: [{ role: 'system', content: systemPrompt({ now: promptNow({ ...ctx, cache: true }, now), dateOnly: !!ctx.promptDay, place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, compact: !!ctx.compactTools, tools: names, lang }) }],
     stream: true,
     tools: defsFor(names, !!ctx.compactTools),
     toolDialect: ctx.dialect || 'qwen35',
@@ -566,5 +619,6 @@ async function primeNow ({ sdk, modelId, ctx, lang, now, id }) {
   // One primed prefix per language: the previous one is deleted (a phone has little disk).
   for (const [k, v] of Object.entries(ready)) if (k.startsWith(`${lang}-`) && v !== key) { delete ready[k]; sdk.deleteCache?.({ kvCacheKey: v }).catch(() => {}) }
   ready[id] = key
+  ctx.onPrefixReady?.(ready) // a phone keeps the list: the cache file outlives the app
   return key
 }

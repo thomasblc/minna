@@ -1,7 +1,9 @@
 // The system prompt. The rules come from the research team's strict travel-demo prompt (act only
 // when asked, never invent what a tool did not return) plus what a voice assistant needs.
 
-const when = (now) => now.toLocaleString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+// dateOnly: the day without the time (phones): the prompt then stays the same all day, so its primed
+// cache is kept on disk and read back at the next launch instead of reading the prompt again.
+const when = (now, dateOnly) => now.toLocaleString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', ...(dateOnly ? {} : { hour: '2-digit', minute: '2-digit' }) })
 const week = (now) => [1, 2, 3, 4, 5, 6, 7].map((k) => { const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + k); return `${k === 1 ? 'tomorrow ' : ''}${d.toLocaleDateString('en-GB', { weekday: 'long' })} ${iso(d)}` }).join(', ')
 const iso = (now) => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
 
@@ -9,10 +11,10 @@ const iso = (now) => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart
 // out, or it pushes the model toward a tool that is not in its list (BotPsy is trained to decline
 // when no tool fits).
 const has = (tools, ...names) => !tools || names.some((n) => tools.includes(n))
-export function systemPrompt ({ now = new Date(), place = null, tools = null, lang = null, me = null, friends = null, compact = false } = {}) {
-  if (compact) return compactPrompt({ now, place, tools, lang, me, friends })
+export function systemPrompt ({ now = new Date(), place = null, tools = null, lang = null, me = null, friends = null, compact = false, dateOnly = false } = {}) {
+  if (compact) return compactPrompt({ now, place, tools, lang, me, friends, dateOnly })
   return [
-    `You are Jarvis, a voice assistant running on the user's own computer. It is ${when(now)} (${iso(now)}).${place ? ` The user is in ${place}.` : ''}`,
+    `You are Jarvis, a voice assistant running on the user's own computer. It is ${when(now, dateOnly)} (${iso(now)}).${place ? ` The user is in ${place}.` : ''}`,
     // A small model gets weekday arithmetic wrong ("Saturday" became tomorrow): give it the dates.
     `The next days: ${week(now)}.`,
     'Use a tool when it helps answer or do what the user asks.',
@@ -58,10 +60,10 @@ export function spoken (text) {
 
 // The same rules in fewer words, for phones (read at every launch, in front of every request):
 // duplicates merged, examples kept where the model needs them. Used with the compact tool definitions.
-function compactPrompt ({ now, place, tools, lang, me, friends }) {
+function compactPrompt ({ now, place, tools, lang, me, friends, dateOnly }) {
   const names = Array.isArray(friends) && friends.length ? friends.map((f) => String(f).replace(/[^\p{L} .'-]/gu, '').slice(0, 40)).filter(Boolean).join(', ') : ''
   return [
-    `You are Jarvis, a voice assistant on the user's phone. It is ${when(now)} (${iso(now)}).${place ? ` The user is in ${place}.` : ''}`,
+    `You are Jarvis, a voice assistant on the user's phone. It is ${when(now, dateOnly)} (${iso(now)}).${place ? ` The user is in ${place}.` : ''}`,
     `The next days: ${week(now)}.`,
     lang === 'fr' && 'The user speaks French: reply in French, even when tool results are in English.',
     'Rules:',

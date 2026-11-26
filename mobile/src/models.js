@@ -8,11 +8,18 @@
 import * as sdk from '@qvac/sdk'
 import { Paths, File } from 'expo-file-system'
 import { Platform } from 'react-native'
-import { fileSha256 } from 'jarvis-native'
+import { fileSha256 as sha256Of, log } from 'jarvis-native'
 import { MODELS, CACHE_NAMES, pinnedUrl, nameOfHash, mismatch, missing, unfinished, cannotCheck, unknown } from '../../core/model-manifest.mjs'
 
 const cacheDir = () => decodeURIComponent(Paths.document.uri.replace(/^file:\/\//, '')) + '.qvac/models/'
 const file = (p) => new File('file://' + p)
+// The hash, with its time in the log (the speed bench reads MODELCHECK lines).
+async function fileSha256 (p) {
+  const t0 = Date.now()
+  const sha = await sha256Of(p)
+  log(`MODELCHECK ${p.split('/').pop()} ${Date.now() - t0} ms`)
+  return sha
+}
 
 // null: no file; 'short': smaller than published (a download cut halfway); false: wrong bytes;
 // true: the published bytes. Throws when the file is there but cannot be hashed.

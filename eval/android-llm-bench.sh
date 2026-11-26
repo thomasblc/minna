@@ -17,6 +17,14 @@ PKG=com.thomasblc.jarvis
 SENDER=$PKG/expo.modules.jarvisnative.JarvisSender
 # name | launch arguments (each setting is pinned with --llm, so threads is always given)
 SETTINGS=(
+  # The speed sprint (2026-11-26): before = the code before it (hour in the prompt, every look-up
+  # through the model, Q4_K_M); direct = look-ups routed by code; after = the new default (Q4_0 when on
+  # the phone, day-only prompt kept on disk). Run "after" twice in a row to see the launch from disk.
+  "before|--llm=cpu,threads=4 --brain-local=off --direct=off --prompt-day=off"
+  "direct|--llm=cpu,threads=4 --brain-local=off --direct=on --prompt-day=on"
+  "after|--llm=cpu,threads=4 --brain-local=default --direct=on --prompt-day=on"
+  # One check of the OpenCL backend on the Mali GPU (the APK ships libqvac-ggml-opencl.so, built for Adreno).
+  "opencl|--llm=gpu,backend=opencl --brain-local=default --direct=off --prompt-day=off"
   "base|--llm=cpu,threads=4 --brain-local=off"
   "t4-tb8|--llm=cpu,threads=4,threads-batch=8 --brain-local=off"
   "t4-fa|--llm=cpu,threads=4,flash-attn=on --brain-local=off"
@@ -76,5 +84,5 @@ adb shell am force-stop $PKG
 cur=$(adb shell settings get secure enabled_accessibility_services | tr -d '\r')
 case ":$cur:" in *":$SENDER:"*) ;; *) adb shell settings put secure enabled_accessibility_services "$( [ -z "$cur" ] || [ "$cur" = null ] && echo "$SENDER" || echo "$cur:$SENDER")" ;; esac
 TOK=$(adb shell cat /sdcard/Android/data/$PKG/files/probe-token | tr -d '\r')
-adb shell am start -S -n $PKG/.MainActivity --es args "'--llm=auto --brain-local=off --token=$TOK'" > /dev/null
+adb shell am start -S -n $PKG/.MainActivity --es args "'--llm=auto --brain-local=default --token=$TOK'" > /dev/null
 python3 "$(dirname "$0")/llm-bench-report.py" "$OUT"

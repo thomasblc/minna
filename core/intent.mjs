@@ -1,0 +1,194 @@
+// Common English look-ups routed by our code, with no model step: the weather, where am I, a
+// contact, birthdays, directions to a place, the calendar, the wallet balance. On a phone CPU the
+// model's first step (thinking, then the tool call) is 8 to 15 s; reading these requests in code
+// takes under a millisecond.
+//
+// Only a whole, plain request matches: one look-up, nothing to send or change, no second request.
+// Anything else, or a result our code cannot say as it is (no such contact, two contacts, an
+// unknown city), goes to the model as before (agent.mjs). The rules describe how these questions
+// are asked, not given sentences; eval/intent.test.mjs checks them against the eval cases and the
+// held-out requests, which were written without seeing this code.
+
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+const NUMBERS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fourteen: 14, fifteen: 15, twenty: 20, thirty: 30 }
+const PART = '(?:morning|afternoon|evening|night)'
+// When, as said: kept whole for the calendar (core/when.mjs reads it), turned into a date for the weather.
+const TIME = `(?:right now|now|rn|today|tonight|this ${PART}|this weekend|(?:tomorrow|tmrw|tmr)(?: ${PART})?|(?:on |this |next )?(?:${WEEKDAYS.join('|')})(?: ${PART})?|in the ${PART}|later(?: today)?)`
+const TIME_RE = new RegExp(`(?:^| )(${TIME})(?= |$)`)
+// Words that are never a name or a place.
+const NOT_NAME = new Set(['the', 'a', 'an', 'this', 'that', 'it', 'its', 'him', 'her', 'his', 'them', 'their', 'your', 'you', 'me', 'my', 'our', 'today', 'tomorrow', 'tonight', 'yesterday', 'there', 'here', 'someone', 'somebody', 'anyone', 'everyone', 'who', 'what', 'weather', 'time', 'date', 'day', ...WEEKDAYS])
+// A name of one to three words; an apostrophe inside a word (O'Brien), never the possessive one.
+const W = "[a-z][a-z.-]*(?:'(?!s\\b)[a-z]+)?"
+const NAME = `(?<name>(?:my )?${W}(?: ${W}){0,2})`
+const CITY = "(?<city>[a-z][a-z .'-]{1,40}?)"
+
+// Lower case, no punctuation, no "hey Jarvis", "please", "can you", "tell me".
+function clean (s) {
+  let t = String(s || '').toLowerCase().replace(/[’‘]/g, "'").replace(/[^\p{L}\p{N}' ]/gu, ' ').replace(/\s+/g, ' ').trim()
+  t = t.replace(/^(?:(?:hey|hi|ok|okay|yo) )?jarvis /, '').replace(/ jarvis$/, '')
+  for (let i = 0; i < 3; i++) {
+    t = t.replace(/^(?:please|so|ok|okay|hey|um|uh|quick question) /, '')
+      .replace(/^(?:can|could|would) you (?:please )?(?:tell me |check |show me |give me |look up |find )?/, '')
+      .replace(/^(?:tell me|let me know|i want to know|i'd like to know|do you know) /, '')
+      .replace(/ (?:please|thanks|thank you|again|for me)$/, '')
+  }
+  return t
+}
+const local = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+const plus = (now, n) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + n)
+/** The day a time phrase points to, for the forecast (YYYY-MM-DD), or '' for today. */
+function dayOf (when, now) {
+  if (!when) return ''
+  if (/^(?:tomorrow|tmrw|tmr)\b/.test(when)) return local(plus(now, 1))
+  if (when === 'this weekend') { const d = (6 - now.getDay() + 7) % 7; return d ? local(plus(now, d)) : '' }
+  const w = WEEKDAYS.findIndex((d) => when.includes(d))
+  if (w >= 0) { let d = (w - now.getDay() + 7) % 7; if (when.startsWith('next ') && d === 0) d = 7; return d ? local(plus(now, d)) : '' }
+  return ''
+}
+// The words as the user typed them (a city keeps its capitals), else in title case.
+function asSaid (raw, low) {
+  const i = String(raw).toLowerCase().indexOf(low)
+  if (i >= 0) return String(raw).slice(i, i + low.length)
+  return low.replace(/\b\p{L}/gu, (c) => c.toUpperCase())
+}
+const okName = (n) => !!n && !n.split(' ').some((w) => NOT_NAME.has(w.replace(/^my$/, ''))) && !/\b(and|then|also|or)\b/.test(n)
+// A place reached through a person ("Sarah's house", "my mom's") needs that contact first: the model does it.
+const okPlace = (p) => !!p && p.length >= 2 && p.length <= 60 && !/'s\b|\b(and|then|also|from|him|her|them|there|it|my place|home)\b/.test(p)
+
+const WEATHER = [
+  // what's the weather (like) (in Rome) / the forecast for Paris / weather in London
+  new RegExp(`^(?:(?:what|how)(?:'s| is| s|s) )?(?:the )?(?:weather|forecast|temperature)(?: going to be| gonna be)?(?: like)?(?: (?:in|at|for) ${CITY})?(?: outside| out| here| around here)?$`),
+  // will it rain / is it going to snow in Geneva / is it sunny in Rome / is it cold out
+  new RegExp(`^(?:will|is) it(?: going to| gonna)?(?: be)? (?:rain|raining|snow|snowing|sunny|cold|hot|warm|windy|nice|cloudy|freezing)(?: out| outside)?(?: (?:in|at) ${CITY})?(?: out| outside)?$`),
+  // do I need an umbrella (in Turin) / should I take a jacket
+  new RegExp(`^(?:do i need|should i (?:take|bring|wear|pack)|will i need) (?:an umbrella|a jacket|a coat|sunscreen|a raincoat|gloves)(?: (?:in|at) ${CITY})?$`),
+  // how cold will it be in Zurich / how hot is it outside
+  new RegExp(`^how (?:cold|hot|warm|windy) (?:is it|will it be|is it going to be|is it gonna be)(?: outside| out)?(?: (?:in|at) ${CITY})?(?: outside| out)?$`),
+  // what's it going to be like outside / what temperature is it outside
+  new RegExp(`^what(?:'s| is| s|s)? (?:it (?:going to be|gonna be) like|the temperature|temperature is it)(?: outside| out)?(?: (?:in|at) ${CITY})?$`)
+]
+const LOCATION = /^(?:where am i|where are we|what(?:'s| is| s|s) my (?:current )?(?:location|address|position)|(?:what|which) (?:street|town|city) (?:am i (?:in|on)|are we (?:in|on)|is this)|my (?:current )?location)(?: right now| now| exactly)?$/
+const FIELD = '(?:phone number|number|phone|mobile|cell|email address|email|address|birthday|bday|contact details|contact info|contact)'
+const CONTACT = [
+  new RegExp(`^(?:what(?:'s| is| s|s)|give me|find|look up|show me|get me|send me) ${NAME}'?s ${FIELD}$`),
+  new RegExp(`^when(?:'s| is) ${NAME}'?s (?:birthday|bday)$`),
+  new RegExp(`^where does ${NAME} live$`),
+  new RegExp(`^do i have (?:an? |the )?(?:email|email address|phone number|number|address) for ${NAME}$`),
+  new RegExp(`^do i have ${NAME}'?s (?:number|phone number|email|address)$`),
+  new RegExp(`^is ${NAME} in my contacts$`)
+]
+const BIRTHDAYS = /^(?:(?:are there |is there )?any(?:one's|one s|body's)? birthdays?|whose birthday is|is it (?:anyone|anybody)(?:'s| s) birthday|(?:any|are there) birthdays)(?: coming up| next| soon)?(?: (?<span>today|tomorrow|this week|next week|this month|in the next (?<n>\d+|[a-z]+) days))?(?: coming up| soon)?$/
+const MODE = { walk: 'walking', walking: 'walking', 'on foot': 'walking', foot: 'walking', drive: 'driving', driving: 'driving', car: 'driving', bike: 'bicycling', cycle: 'bicycling', cycling: 'bicycling', bicycle: 'bicycling', train: 'transit', bus: 'transit', transit: 'transit', 'public transport': 'transit', tram: 'transit' }
+const BY = '(?: (?:by (?<by>car|bike|bicycle|train|bus|tram|transit|public transport|foot)|on foot|walking|driving))?'
+const DEST = '(?<dest>[a-z0-9][a-z0-9 .\'-]{1,59}?)'
+const DIRECTIONS = [
+  new RegExp(`^how (?:long|far)(?: is it| does it take| would it take(?: me)?| will it take(?: me)?)?(?: to (?<verb>walk|drive|bike|cycle|get|go))? to ${DEST}${BY}$`),
+  new RegExp(`^(?:take me|bring me|navigate|get me|(?<verb>drive|walk) me|(?:(?<kind>walking|driving|cycling) )?directions|route|show me the way|the way) to ${DEST}${BY}$`),
+  new RegExp(`^how (?:do|can|should) i (?<verb>get|go|walk|drive|bike|cycle) to ${DEST}${BY}$`),
+  new RegExp(`^what(?:'s| is| s|s) the (?:best|fastest|quickest) way to (?:get to |go to |reach )?${DEST}${BY}$`)
+]
+const CALENDAR = [
+  new RegExp(`^what(?:'s| is| s|s)? (?:on )?(?:my )?(?:calendar|schedule|agenda)(?: (?:for|on))?(?: (?<when>${TIME}))?$`),
+  new RegExp(`^what(?:'s| is| s|s)? on(?: my (?:calendar|schedule|agenda))? (?<when>${TIME})$`),
+  new RegExp(`^what do i have(?: on| planned| going on)? (?<when>${TIME})$`),
+  new RegExp(`^(?:am i (?:free|busy)|do i have (?:anything|something)(?: planned| on)?) (?<when>${TIME})$`),
+  /^(?:what(?:'s| is| s|s)|when(?:'s| is)) my next (?:meeting|event|appointment)$/
+]
+const WALLET = /^(?:what(?:'s| is| s|s) (?:my |the )?(?:wallet )?balance|(?:check|show)(?: me)? my (?:wallet )?balance|my (?:wallet )?balance|how much (?:usdt|usd₮|tether|money|crypto)? ?(?:do i have|is (?:there )?in my wallet|have i got)(?: in my wallet)?)$/
+const WORDS_NUM = (n) => (/^\d+$/.test(n) ? Number(n) : NUMBERS[n] || null)
+
+/**
+ * The tool calls for a plain English look-up, or null when the model should read the request.
+ * `tools`: the tools this device offers (a call is only made to one of them).
+ */
+export function directCalls (text, { tools = [], now = new Date() } = {}) {
+  const raw = String(text || '')
+  if (!raw.trim() || raw.length > 120) return null
+  let t = clean(raw)
+  if (!t || /\b(and|then|also|but|or|send|text|tell|email|call|remind|book|add|move|cancel|change|save|delete)\b/.test(t)) return null
+  const has = (n) => tools.includes(n)
+
+  // A time said anywhere ("tomorrow", "on Saturday", "this afternoon") is read apart from the rest.
+  const tm = TIME_RE.exec(t)
+  const when = tm ? tm[1] : ''
+  const bare = tm ? (t.slice(0, tm.index) + t.slice(tm.index + tm[0].length)).replace(/\s+/g, ' ').trim() : t
+
+  if (has('get_weather')) {
+    for (const re of WEATHER) {
+      const m = re.exec(bare)
+      if (!m) continue
+      const city = (m.groups?.city || '').trim()
+      if (city && (NOT_NAME.has(city) || TIME_RE.test(city) || /\b(the morning|the afternoon|the evening)\b/.test(city))) return null
+      const date = dayOf(when, now)
+      return [{ name: 'get_weather', args: { city: city ? asSaid(raw, city) : '', ...(date ? { date } : {}) } }]
+    }
+  }
+  if (has('get_location') && LOCATION.test(t)) return [{ name: 'get_location', args: {} }]
+  if (has('find_contact')) {
+    for (const re of CONTACT) {
+      const m = re.exec(t)
+      if (m && okName(m.groups.name)) return [{ name: 'find_contact', args: { name: asSaid(raw, m.groups.name) } }]
+    }
+  }
+  if (has('upcoming_birthdays')) {
+    const m = BIRTHDAYS.exec(t)
+    if (m) {
+      const s = m.groups?.span || ''
+      const days = s === 'today' || s === 'tomorrow' ? 1 : s === 'next week' ? 14 : s === 'this month' ? 31 : m.groups?.n ? WORDS_NUM(m.groups.n) : 7
+      if (days) return [{ name: 'upcoming_birthdays', args: { days } }]
+    }
+  }
+  if (has('get_directions')) {
+    for (const re of DIRECTIONS) {
+      const m = re.exec(t)
+      if (!m) continue
+      const dest = m.groups.dest.trim()
+      if (!okPlace(dest)) return null
+      const said = m.groups.by || m.groups.verb || m.groups.kind || (/ on foot$| walking$/.test(t) ? 'walk' : / driving$/.test(t) ? 'drive' : '')
+      const mode = MODE[said] || MODE[{ walking: 'walk', driving: 'drive', cycling: 'cycle' }[said]] || ''
+      return [{ name: 'get_directions', args: { destination: asSaid(raw, dest), ...(mode ? { mode } : {}) } }]
+    }
+  }
+  if (has('read_calendar')) {
+    for (const re of CALENDAR) {
+      const m = re.exec(t)
+      if (m) return [{ name: 'read_calendar', args: { when: m.groups?.when || '' } }]
+    }
+  }
+  if (has('wallet_balance') && WALLET.test(t)) return [{ name: 'wallet_balance', args: {} }]
+  return null
+}
+
+// A plain calendar entry: a title, a day and a clock time, nothing else ("Put a dentist appointment
+// tomorrow at 3 pm in my calendar", "Add Dentist to my calendar tomorrow at 3 pm"). It still stops at
+// the card: create_event shows the event, the user says yes. Anyone named ("lunch with Luca"), no
+// clock time, or anything more goes to the model, which asks or invites.
+const DAY = `(?:(?:on |this |next )?(?:today|tomorrow|tmrw|${WEEKDAYS.join('|')}))`
+const CLOCK = '(?:at )?\\d{1,2}(?:[ h]\\d{2})?(?: ?(?:am|pm|h))?' // clean() made 10:30 "10 30"
+const AT = `(?<when>${DAY} ${CLOCK}|${CLOCK} ${DAY})`
+const TITLE = "(?<title>[a-z][a-z0-9 '&-]{1,40}?)"
+const CAL = '(?:in|on|to|into) my (?:calendar|agenda|schedule)'
+const CREATE = [
+  new RegExp(`^(?:put|add|schedule|book|create|set up|make|plan)(?: an?| my)? ${TITLE}(?: (?:on|for))? ${AT}(?: ${CAL})?$`),
+  new RegExp(`^(?:put|add|schedule|book)(?: an?| my)? ${TITLE} ${CAL}(?: (?:on|for))? ${AT}$`)
+]
+const NOT_TITLE = /\b(with|and|invite|inviting|me|him|her|them|someone|reminder|alarm|timer|calendar|agenda|schedule)\b|^(it|that|this|one|something|an? event)$/
+
+/** create_event for a plain calendar entry (English), or null. The tool shows a card to confirm. */
+export function directAction (text, { tools = [] } = {}) {
+  if (!tools.includes('create_event')) return null
+  const raw = String(text || '')
+  if (!raw.trim() || raw.length > 120) return null
+  const t = clean(raw)
+  if (/\b(then|also|but|or|send|text|tell|email|call|move|cancel|change|delete)\b/.test(t)) return null
+  for (const re of CREATE) {
+    const m = re.exec(t)
+    if (!m) continue
+    const title = m.groups.title.trim()
+    if (NOT_TITLE.test(title) || /\d/.test(title) || title.split(' ').length > 6) continue
+    const said = asSaid(raw, title)
+    const when = m.groups.when.replace(/\b(\d{1,2}) (\d{2})\b/, '$1:$2')
+    return [{ name: 'create_event', args: { title: said.charAt(0).toUpperCase() + said.slice(1), when } }]
+  }
+  return null
+}

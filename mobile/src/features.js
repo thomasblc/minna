@@ -26,6 +26,19 @@ const CORES = (() => { try { return Number(soc()?.cores) || 8 } catch { return 8
 const llmPlace = () => (ANDROID && getState('llm.place')) || (GPU_OK ? { gpu_layers: 99, device: 'gpu' } : { gpu_layers: 0, device: 'cpu', ...(ANDROID ? { threads: Math.max(2, Math.floor(CORES / 2)) } : {}) })
 const useGPU = () => { const p = ANDROID && getState('llm.place'); return p ? p.device === 'gpu' : GPU_OK }
 
+// Android: the Q4_0 BotPsy when it is on the phone (pushed by adb into <app files>/brain/; not
+// published yet, so never downloaded). llama.cpp repacks Q4_0 for ARM CPUs: the prompt reads 15% faster
+// on the Seeker and the eval scores 79% against 76% (ANDROID-SPEED.html). It is checked against the
+// manifest like any model. --brain-local=off goes back to the published Q4_K_M; --brain-local=<file> pins one.
+const Q40 = 'botpsy-0.8b-q4_0.gguf'
+function localBrain () {
+  const s = getState('brain.local')
+  if (s === 'off') return null
+  if (s) return s
+  if (!ANDROID) return null
+  try { return new File('file://' + `${externalDir()}/brain/${Q40}`).exists ? Q40 : null } catch { return null }
+}
+
 export const FEATURES = {
   brain: {
     label: 'Brain',
@@ -35,7 +48,7 @@ export const FEATURES = {
     load: async () => sdk.loadModel({
       // getState('brain.file'): another published BotPsy file, for speed tests (--brain=<file>).
       // Checked against core/model-manifest.mjs first: a file with the wrong hash is deleted, never loaded.
-      modelSrc: getState('brain.local') ? await verifiedLocal(`${externalDir()}/brain/${getState('brain.local')}`) : await verifiedModel(MODELS[getState('brain.file')]?.repo ? getState('brain.file') : 'botpsy-0.8b-q4_k_m-imat.gguf', progress('brain')),
+      modelSrc: localBrain() ? await verifiedLocal(`${externalDir()}/brain/${localBrain()}`) : await verifiedModel(MODELS[getState('brain.file')]?.repo ? getState('brain.file') : 'botpsy-0.8b-q4_k_m-imat.gguf', progress('brain')),
       modelType: 'llm',
       // Every layer on the GPU: measured 44 tok/s on an iPhone 13, against 22 with the default placement.
       modelConfig: { ctx_size: 8192, tools: true, ...llmPlace(), cache_share_across_keys: true },

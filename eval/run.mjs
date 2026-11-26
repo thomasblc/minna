@@ -47,7 +47,10 @@ const toolbox = createToolbox()
 const PHONE_TOOLS = ['get_weather', 'get_location', 'web_search', 'find_contact', 'upcoming_birthdays', 'send_message', 'get_directions', 'generate_image', 'look_at_photo', 'read_emails', 'send_email', 'ask_friend_availability']
 // --compact: the short tool definitions phones use (core/tools.mjs COMPACT).
 const ANDROID_TOOLS = [...PHONE_TOOLS, 'read_messages', 'look_at_screen', 'read_calendar', 'create_event', 'change_event', 'save_contact', 'wallet_balance', 'send_crypto']
-const shared = { tools: android ? ANDROID_TOOLS : phone ? PHONE_TOOLS : undefined, compactTools: android || argv.includes('--compact') }
+// Phones route plain English look-ups in code (core/intent.mjs) and write the day, not the hour, in the
+// prompt. The Mac tools give no code-written answers, so a routed look-up falls back to the model here:
+// eval/intent.test.mjs checks the routes themselves. --prompt-hour: the old prompt with the hour.
+const shared = { tools: android ? ANDROID_TOOLS : phone ? PHONE_TOOLS : undefined, compactTools: android || argv.includes('--compact'), directIntents: phone, promptDay: phone && !argv.includes('--prompt-hour') }
 const cases = SOURCE.filter((c) => !only || only.includes(c.g))
 const out = []
 const groups = {}
