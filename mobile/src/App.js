@@ -1094,7 +1094,33 @@ export default function App () {
     //   --friends-say=<question>  then ask Jarvis in words ("Is iPhone free tomorrow at 3 pm?")
     //   --friends-note=<text>     then send a note
     //   --friends-stay=<s>        stay up that long afterwards, so the other phone can ask this one
-    if (arg('friends-invite', '') || arg('friends-accept', '')) {
+    //   --friends-remove=<name>   remove that friend (as Settings > Remove does), then log the list
+    //   --friends-ask-only=<name> no pairing: wait up to 60 s for that friend, then --friends-when/--friends-note
+    //   --friends-expire-check    make an invite nobody uses, log the open invites before and after 10.5 min
+    if (arg('friends-remove', '')) {
+      try {
+        const name = decodeURIComponent(arg('friends-remove', ''))
+        const f = (await friendsBox.list()).friends.find((x) => x.name === name)
+        const t = Date.now()
+        const ok = f ? await friendsBox.remove(f.publicKey) : false
+        const l = await friendsBox.list()
+        log(`FRIENDS remove ${ok ? `done in ${Date.now() - t} ms` : 'not found'}: ${l.friends.length} friend(s) left, ${l.openInvites} open invite(s)`)
+        await refreshFriends()
+      } catch (e) { log(`FRIENDS failed ${e?.message || e}`) }
+      log('PROBE done')
+      return
+    }
+    if (args.includes('--friends-expire-check')) {
+      try {
+        await friendsBox.invite('nobody')
+        log(`FRIENDS expire check: ${(await friendsBox.list()).openInvites} open invite(s) now`)
+        await new Promise((r) => setTimeout(r, 630e3))
+        log(`FRIENDS expire check: ${(await friendsBox.list()).openInvites} open invite(s) after 10.5 min`)
+      } catch (e) { log(`FRIENDS failed ${e?.message || e}`) }
+      log('PROBE done')
+      return
+    }
+    if (arg('friends-invite', '') || arg('friends-accept', '') || arg('friends-ask-only', '')) {
       // Android: the external files folder through the native module (expo-file-system refuses it);
       // iOS: Documents (devicectl copies it).
       const ANDROID_FILE = Platform.OS === 'android'
@@ -1104,7 +1130,10 @@ export default function App () {
       try {
         const t0 = Date.now()
         let name
-        if (arg('friends-invite', '')) {
+        if (arg('friends-ask-only', '')) {
+          name = decodeURIComponent(arg('friends-ask-only', ''))
+          await friendsBox.start()
+        } else if (arg('friends-invite', '')) {
           name = decodeURIComponent(arg('friends-invite', ''))
           const code = await friendsBox.invite(name)
           const open = (await friendsBox.list()).openInvites
@@ -1124,7 +1153,7 @@ export default function App () {
         }
         const t1 = Date.now()
         let online = false
-        for (let i = 0; i < 180 && !online; i++) {
+        for (let i = 0; i < (arg('friends-ask-only', '') ? 60 : 180) && !online; i++) {
           const l = await friendsBox.list()
           setState('friends.count', l.friends.length); ctx.current.tools = toolsNow()
           online = l.friends.some((f) => f.name === name && f.online)
