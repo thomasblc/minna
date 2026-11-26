@@ -234,16 +234,17 @@ const friendContext = (ctx, now = new Date()) => (ctx.lastFriendAt && now.getTim
 
 // Tools whose results are written by others (emails, texts, web pages, the screen, a photo's text).
 const CONTENT_TOOLS = new Set(['read_emails', 'read_messages', 'web_search', 'look_at_screen', 'look_at_photo'])
-// Who wrote what was read, as our code put it on the cards (sender name and address, a chat's
-// author): the people a reply in the next turn may go to. Never the text itself.
+// Who wrote what was read, as checked by our code on the cards (`author`): an email's address and the
+// address-book contact owning it, a text's contact or number. Never a display name, a chat title or a
+// notification's name: the content's writer picks those. Used as exact matches only.
 function peopleOf (cards = []) {
   const out = []
+  const add = (a) => { if (!a) return; if (typeof a === 'string') out.push(a); else out.push(a.name, a.address) }
   for (const c of cards || []) {
-    if (c.type === 'email') out.push(c.from, c.address)
-    if (c.type === 'emails') for (const i of c.items || []) out.push(i.from)
-    if (c.type === 'messages') for (const i of c.items || []) if (!i.mine) out.push(i.who)
+    add(c.author)
+    for (const i of c.items || []) add(i.author)
   }
-  return out.filter((x) => typeof x === 'string' && x && !/^To /.test(x)).map((x) => x.slice(0, 80))
+  return out.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim().slice(0, 80))
 }
 
 /**
@@ -392,9 +393,11 @@ async function runTurnInner ({ sdk, modelId, toolbox, text, history = [], ctx, e
   // talking: quoted text in Jarvis's own turns does not count.
   // An answer built from an email, a message, a page or the screen (`fromContent`) does not count:
   // whoever wrote that content chose its names and addresses.
-  // For such an answer, only who wrote the content counts (m.people, from the cards our code wrote):
-  // "Who emailed me?" then "Reply to him" still finds Paul.
-  const talk = `${history.slice(-4).map((m) => (m.role !== 'assistant' ? String(m.content) : m.fromContent ? (m.people || []).join(' ') : String(m.content).replace(/"[^"]*"|“[^”]*”|«[^»]*»/g, ' '))).join(' ')} ${text}`.toLowerCase()
+  const talk = `${history.slice(-4).map((m) => (m.role !== 'assistant' ? String(m.content) : m.fromContent ? '' : String(m.content).replace(/"[^"]*"|“[^”]*”|«[^»]*»/g, ' '))).join(' ')} ${text}`.toLowerCase()
+  // Who wrote what was just read (m.people, checked by our code): a reply may go to them, matched
+  // whole ("Who emailed me?" then "Reply to him" finds Paul; a name inside the email never counts).
+  const authors = new Set(history.slice(-4).flatMap((m) => (m.role === 'assistant' && m.fromContent ? m.people || [] : [])).map((x) => String(x).trim().toLowerCase()))
+  const isAuthor = (n) => !!n && authors.has(String(n).trim().toLowerCase())
   const nameWords = (n) => String(n || '').toLowerCase().split(/[\s@.,;:'"()-]+/).filter((w) => w.length >= 3)
   const inTalk = (n) => nameWords(n).some((w) => talk.includes(w))
   // An email address counts only whole: "mlane@example.com" is not in "tomlane@example.com" (seen
@@ -404,8 +407,8 @@ async function runTurnInner ({ sdk, modelId, toolbox, text, history = [], ctx, e
   // The user's own address counts when the user spoke of themselves ("email me", "envoie-moi").
   const toSelf = (n) => !!ctx.me && String(n || '').trim().toLowerCase() === String(ctx.me).toLowerCase() && SELF.test(talk)
   const grounded = (n) => /@/.test(String(n || ''))
-    ? wholeAddress(n, talk) || toSelf(n) || calls.some((x) => x.name === 'find_contact' && inTalk(x.args?.name) && wholeAddress(n, x.text))
-    : inTalk(n) || calls.some((x) => x.name === 'find_contact' && inTalk(x.args?.name) && nameWords(n).some((w) => String(x.text || '').toLowerCase().includes(w)))
+    ? wholeAddress(n, talk) || toSelf(n) || isAuthor(n) || calls.some((x) => x.name === 'find_contact' && (inTalk(x.args?.name) || isAuthor(x.args?.name)) && wholeAddress(n, x.text))
+    : inTalk(n) || isAuthor(n) || calls.some((x) => x.name === 'find_contact' && (inTalk(x.args?.name) || isAuthor(x.args?.name)) && nameWords(n).some((w) => String(x.text || '').toLowerCase().includes(w)))
 
   /** The answer, once the tools are done: the writer reads the results, then code-written checks. */
   async function finish (botText, step) {
