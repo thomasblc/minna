@@ -164,12 +164,13 @@ Planned in phase 1 or 2:
 - **Secrets at rest.** The P2P key is plain JSON on the Mac (mode 0600). iOS app state is in
   UserDefaults. Fix: Keychain, file protection classes, Mac data out of the source folder.
 - **iPhone 13 P2P key in old backups.** From 2026-11-17 to 2026-11-26 the key was plain JSON in a
-  folder that was still backed up, and the Keychain migration kept the same key. A rotation is
-  under way (Thomas's yes, 2026-11-26). A new key on the iPhone does not revoke the old one: each
-  friend that lists it must drop it. On 2026-11-26 no Jarvis friends list on the Mac held it
-  (8b3c1cac), and the Seeker was freshly installed.
+  folder that was still backed up, and the Keychain migration kept the same key. Rotated on
+  2026-11-26 (old 8b3c1cac, new 89b45bbe, d6a11f928). A new key does not revoke the old one: each
+  friend that lists it must drop it. That day no Jarvis friends list on the Mac held 8b3c1cac, and
+  the Seeker was freshly installed.
 - **Model swap between check and load** by a same-user attacker. Accepted for the prototype.
 - **Play policy.** SMS permissions and the Accessibility send need a decision per distribution channel.
-- **P2P.** No invite expiry, no remove friend (so a rotated or lost key stays trusted by friends
-  until their list is edited), no size or rate limits.
+- **P2P.** No invite expiry (an unused invite keeps the firewall open for the session), a stranger
+  without a proof is not disconnected, no remove friend (so a rotated or lost key stays trusted by
+  friends until their list is edited), no size or rate limits.
 - **Lint and types.** `npm run check` type-checks core/ (strict off, 532 strict errors listed). Biome comes in phase 1.
