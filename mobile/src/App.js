@@ -215,7 +215,7 @@ const mailBox = {
       const r = await bare.mailRead(this.conf, await this.password(), query)
       const t = r.timing || {}
       // Numbers only: worker = waiting for the Bare worker, rpc = call time minus the worker's own total.
-      log(`MAIL timing worker ${t1 - t0} ms, rpc ${Date.now() - t1 - (t.total || 0)}, open ${t.open}, login ${t.login}, list ${t.list}, select ${t.select}, search ${t.search}, fetch ${t.fetch}, other ${t.other}, total ${t.total}, n ${(r.mails || []).length}`)
+      log(`MAIL timing worker ${t1 - t0} ms, rpc ${Date.now() - t1 - (t.total || 0)}, open ${t.open}, login ${t.login}, list ${t.list}, select ${t.select}, search ${t.search}, fetch ${t.fetch}, other ${t.other}, total ${t.total}, n ${(r.mails || []).length}, reused ${t.reused ? 1 : 0}, bytes ${t.bytes ?? '?'}`)
       return r.mails
     }
     try { return await once() } catch (e) {

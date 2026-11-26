@@ -205,7 +205,7 @@ export default definePlugin({
         return json({ conf })
       }
     }),
-    mailRead: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const t = timed(); try { const mails = await account(req).read(req.query || {}); return json({ mails, timing: t.done() }) } finally { t.stop() } } }),
+    mailRead: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const t = timed(); const mine = {}; try { const mails = await account(req).read(req.query || {}, mine); return json({ mails, timing: { ...t.done(), reused: !!mine.reused, bytes: mine.bytes || 0 } }) } finally { t.stop() } } }),
     friendsStart: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const f = startFriends(req); const out = { publicKey: f.publicKey, friends: f.list(), ...(created ? { created } : {}) }; created = null; return out } }),
     friendsList: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => ({ friends: need().list(), notes: notes.splice(0), asks: asks.splice(0), contactRequests: contactReqs.splice(0), openInvites: need().openInvites() }) }),
     friendsInvite: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ code: await need().invite(req.name ? String(req.name) : null) }) }),
