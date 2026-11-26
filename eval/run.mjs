@@ -44,7 +44,7 @@ const modelId = await pipe.brain()
 const toolbox = createToolbox()
 
 // The iPhone's tools (PHONE_TOOLS in mobile/src/toolbox.js, mail connected); keep the two lists equal.
-const PHONE_TOOLS = ['get_weather', 'get_location', 'web_search', 'find_contact', 'upcoming_birthdays', 'send_message', 'get_directions', 'generate_image', 'look_at_photo', 'read_emails', 'send_email', 'ask_friend_availability']
+const PHONE_TOOLS = ['get_weather', 'get_location', 'web_search', 'find_contact', 'upcoming_birthdays', 'send_message', 'get_directions', 'generate_image', 'look_at_photo', 'read_emails', 'send_email', 'ask_friend_availability', 'friend_free_slots']
 // --compact: the short tool definitions phones use (core/tools.mjs COMPACT).
 const ANDROID_TOOLS = [...PHONE_TOOLS, 'read_messages', 'look_at_screen', 'read_calendar', 'create_event', 'change_event', 'save_contact', 'wallet_balance', 'send_crypto', 'friend_free_slots']
 // Phones route plain English look-ups in code (core/intent.mjs) and write the day, not the hour, in the

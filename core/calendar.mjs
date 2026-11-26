@@ -117,8 +117,9 @@ export const clashes = (events, start, end) => events.filter((e) => !e.allDay &&
  * "Thursday 18:00 to 21:00" (the format core/friends.mjs reads).
  */
 export function busySlots (events) {
-  return events.filter((e) => !e.allDay).sort((a, b) => a.start - b.start)
-    .map((e) => { const s = new Date(e.start); return `${s.toLocaleDateString('en-GB', { weekday: 'long' })} ${clock(s)} to ${clock(new Date(e.end))}` })
+  // An all-day event (a holiday, out of office) is busy the whole day, not free.
+  return [...events].sort((a, b) => a.start - b.start)
+    .map((e) => { const s = new Date(e.start); return `${s.toLocaleDateString('en-GB', { weekday: 'long' })} ${e.allDay ? '00:00 to 23:59' : `${clock(s)} to ${clock(new Date(e.end))}`}` })
 }
 
 /** The words of a write card: "Thursday 20 November, 10:00 to 11:00, "Lunch with Luca", in Personal". */

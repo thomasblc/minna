@@ -658,7 +658,9 @@ export default function App () {
   }
 
   const add = (item) => setItems((xs) => [...xs, item])
-  const patchLast = (fn) => setItems((xs) => xs.length ? [...xs.slice(0, -1), fn(xs[xs.length - 1])] : xs)
+  // The turn's own answer item: the last Jarvis item, not simply the last item (a friend's note, a
+  // Share card or a status line can be added while a turn runs).
+  const patchLast = (fn) => setItems((xs) => { for (let i = xs.length - 1; i >= 0; i--) if (xs[i].k === 'jarvis') return [...xs.slice(0, i), fn(xs[i]), ...xs.slice(i + 1)]; return xs })
 
   async function speak (text) {
     if (!text || !['ready', 'standby'].includes(getStatus().voice?.state)) return null
@@ -765,6 +767,7 @@ export default function App () {
         style: 'destructive',
         onPress: () => {
           cleared.current++
+          ctx.current.lastFriend = null; ctx.current.lastDay = null
           if (pendingRef.current) consumed.current.add(pendingRef.current.action)
           pendingRef.current = null
           shown.current.clear()

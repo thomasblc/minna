@@ -104,7 +104,7 @@ const pad = (n) => String(n).padStart(2, '0')
  */
 export function freeSlots (busySlots, { from = 9, to = 18 } = {}) {
   const busy = (busySlots || []).map((s) => /(\d{1,2}):(\d{2}) to (\d{1,2}):(\d{2})/.exec(String(s))).filter(Boolean)
-    .map((m) => { const a = Number(m[1]) * 60 + Number(m[2]); const b = Number(m[3]) * 60 + Number(m[4]); return [a, b <= a ? b + 1440 : b] })
+    .map((m) => { const a = Number(m[1]) * 60 + Number(m[2]); const b = Number(m[3]) * 60 + Number(m[4]); return [a, b < a ? b + 1440 : b] })
   const free = []
   for (let h = from; h < to; h++) if (!busy.some(([a, b]) => a < (h + 1) * 60 && b > h * 60)) free.push(h)
   if (!free.length) return []
@@ -127,7 +127,7 @@ export const isNearAddress = (host) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01]
 const topicOf = (secretHex) => crypto.createHash('sha256').update(`jarvis-friends:${secretHex}`).digest()
 const proofOf = (secretHex, pkHex) => crypto.createHmac('sha256', Buffer.from(secretHex, 'hex')).update(pkHex).digest('hex')
 
-export function createFriends ({ name, store, deps, onNote = /** @type {(n: object) => void} */ (() => {}), onLog = /** @type {(e: object) => void} */ (() => {}), onAsked = /** @type {(a: object) => void} */ (() => {}), onContactRequest = /** @type {(r: object) => void} */ (() => {}), busy = /** @type {(when: string) => string[]} */ (() => []) }) {
+export function createFriends ({ name, store, deps, onNote = /** @type {(n: object) => void} */ (() => {}), onLog = /** @type {(e: object) => void} */ (() => {}), onAsked = /** @type {(a: object) => void} */ (() => {}), onContactRequest = /** @type {((r: object) => void) | null} */ (null), busy = /** @type {(when: string) => string[]} */ (() => []) }) {
   crypto = deps.crypto
   const { Hyperswarm, hcrypto } = deps
   // A clock that tests can replace (deps.now, deps.setTimeout, deps.clearTimeout).
@@ -185,7 +185,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     cancel(r.timer); contactRequests.delete(requestId)
     lastContact.set(r.pk, now())
     const e = validEmail(email)
-    if (known(r.pk)) r.send({ type: 'answer', id: r.peerId, intent: 'contact_request', shared: !!e, ...(e ? { email: e } : {}) })
+    if (known(r.pk)) (peers.get(r.pk)?.send || r.send)({ type: 'answer', id: r.peerId, intent: 'contact_request', shared: !!e, ...(e ? { email: e } : {}) })
     return !!e
   }
   const waiting = new Map() // request id -> resolve
@@ -313,13 +313,17 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     } else if (msg.type === 'ask' && msg.intent === 'free_slots') {
       // When is this user free: up to two free hours of the day asked, times only.
       const when = whenToken(msg.when)
-      const slots = freeSlots(busy(when))
+      // Today: only hours still to come. A "when" with no day word means today.
+      const t = new Date(now())
+      const today = !/\b(tomorrow|demain|monday|tuesday|wednesday|thursday|friday|saturday|sunday|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b/.test(when)
+      const slots = freeSlots(busy(when), { from: today ? Math.max(9, t.getHours() + 1) : 9 })
       onAsked({ from: friendName(pk), when, kind: 'slots', shared: slots })
       send({ type: 'answer', id: msg.id, intent: 'free_slots', when, slots })
     } else if (msg.type === 'ask' && msg.intent === 'contact_request') {
       // A friend asks for this user's email (to send an invitation). Nothing leaves without the user's
       // tap on Share; one open request per friend; it expires after CONTACT_MS.
-      if (msg.field !== 'email' || [...contactRequests.values()].some((r) => r.pk === pk) || now() - (lastContact.get(pk) ?? -Infinity) < CONTACT_COOLDOWN_MS) { send({ type: 'answer', id: msg.id, intent: 'contact_request', shared: false }); return }
+      // A Jarvis with no Share card (the Mac today) says no at once instead of letting the friend wait.
+      if (!onContactRequest || msg.field !== 'email' || [...contactRequests.values()].some((r) => r.pk === pk) || now() - (lastContact.get(pk) ?? -Infinity) < CONTACT_COOLDOWN_MS) { send({ type: 'answer', id: msg.id, intent: 'contact_request', shared: false }); return }
       const requestId = crypto.randomUUID()
       const r = { pk, peerId: String(msg.id || '').slice(0, 64), send, at: now() }
       r.timer = later(() => answerContact(requestId, null), CONTACT_MS)

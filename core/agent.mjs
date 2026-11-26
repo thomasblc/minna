@@ -208,12 +208,21 @@ const REFUSE = {
 
 // The friend and the day this conversation is about, for "when is he free" and "book 5 pm".
 const FRIEND_TOOLS = new Set(['ask_friend_availability', 'friend_free_slots'])
-function rememberFriend (ctx, name, args) {
+// The day is kept as a weekday name ("tomorrow" said on Thursday is "friday"), so it does not shift at
+// midnight; a "when" with no day ("now", "soon") keeps no day. The context lasts 30 minutes.
+const WEEK = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+const CONTEXT_MS = 30 * 60e3
+function rememberFriend (ctx, name, args, now = new Date()) {
   if (!FRIEND_TOOLS.has(name) || !args?.friend) return
   ctx.lastFriend = String(args.friend).slice(0, 40)
-  const day = String(args.when || '').toLowerCase().replace(/\b(?:at |from |around )?\d{1,2}(?::\d{2})? ?(?:am|pm|h)?\b/g, ' ').replace(/\s+/g, ' ').replace(/\s+(?:at|from|around)$/, '').trim()
-  if (day) ctx.lastDay = day.slice(0, 40)
+  ctx.lastFriendAt = now.getTime()
+  const w = String(args.when || '').toLowerCase()
+  const named = WEEK.find((d) => new RegExp(`\\b${d}\\b`).test(w))
+  const day = named || (/\b(tomorrow|tmrw)\b/.test(w) ? WEEK[(now.getDay() + 1) % 7] : /\b(today|tonight|this (?:morning|afternoon|evening))\b/.test(w) ? WEEK[now.getDay()] : null)
+  if (day) ctx.lastDay = `on ${day}`
 }
+// The friend and day of this conversation, if still fresh.
+const friendContext = (ctx, now = new Date()) => (ctx.lastFriendAt && now.getTime() - ctx.lastFriendAt < CONTEXT_MS ? { lastFriend: ctx.lastFriend, lastDay: ctx.lastDay } : { lastFriend: null, lastDay: null })
 
 export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx, emit = /** @type {(e: object) => void} */ (() => {}), onDelta = null, allTools = false, now = new Date() }) {
   const t0 = performance.now()
@@ -280,7 +289,11 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
   // History does not matter here: these patterns only match a request that stands on its own (a
   // pronoun such as "it" or "there" is never a title, a place or a name). The app sends history when
   // a request has a pronoun ("how long would it take me to walk to...").
-  const entry = ctx.directIntents && lang === 'en' ? (directAction(text, { tools: ALL || [] }) || friendBooking(text, { tools: ALL || [], friends: ctx.friends || [], lastFriend: ctx.lastFriend, lastDay: ctx.lastDay })) : null
+  const fc = friendContext(ctx, now)
+  const booking = ctx.directIntents && lang === 'en' ? friendBooking(text, { tools: ALL || [], friends: ctx.friends || [], ...fc }) : null
+  // The day of a booking comes from the conversation: the date check must see it as said.
+  if (booking && fc.lastDay) ctx.said = `${ctx.said || ''} ${fc.lastDay}`
+  const entry = ctx.directIntents && lang === 'en' ? (directAction(text, { tools: ALL || [] }) || booking) : null
   if (entry) {
     const [c] = entry
     const t = performance.now()
@@ -293,7 +306,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
     }
   }
   if (ctx.directIntents && lang === 'en' && !CHANGE_WORDS.test(text) && !ACT_WORDS.test(text)) {
-    const direct = directCalls(text, { tools: ALL || [], now, friends: ctx.friends || [], lastFriend: ctx.lastFriend, lastDay: ctx.lastDay })
+    const direct = directCalls(text, { tools: ALL || [], now, friends: ctx.friends || [], ...friendContext(ctx, now) })
     if (direct) {
       const ran = []
       // A step `from: 'contact'` takes the address from the contact card just found (exactly one
@@ -319,7 +332,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
       if (ok) {
         const calls = []
         for (const { c, r, ms } of ran) {
-          rememberFriend(ctx, c.name, c.args)
+          rememberFriend(ctx, c.name, c.args, now)
           calls.push({ name: c.name, args: c.args, tier: tierOf(c.name), text: r.text, ms })
           emit({ t: 'tool', name: c.name, args: r.label ? { ...c.args, destination: r.label } : c.args, tier: tierOf(c.name), text: r.text, error: false, needs: r.needs || null, url: r.url || null, ms })
           if (r.cards?.length) emit({ t: 'cards', name: c.name, cards: r.cards })
@@ -514,7 +527,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
       }
       emit({ t: 'toolStart', name: c.name, args: c.arguments, tier, slow: SLOW.has(c.name) })
       const r = await toolbox.run(c.name, c.arguments, ctx)
-      if (!r.error) rememberFriend(ctx, c.name, c.arguments)
+      if (!r.error) rememberFriend(ctx, c.name, c.arguments, now)
       if (r.text && r.text.length > MAX_TOOL_CHARS) r.text = `${r.text.slice(0, MAX_TOOL_CHARS)}\n(cut)`
       calls.push({ name: c.name, args: c.arguments, tier, text: r.text, error: !!r.error, ms: Math.round(performance.now() - t) })
       stepCalls.push({ name: c.name, stop: !!r.error || !!r.options || /^No contact named|has no (phone|email)/.test(String(r.text || '')) })

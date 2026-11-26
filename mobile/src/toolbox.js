@@ -439,7 +439,9 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       const asked = new Map()
       for (const n of names) {
         const f = matchContacts(n, await contacts().catch(() => []))
-        if (!f[0]?.emails[0] && f.length <= 1 && known.friends?.some((x) => x.name.toLowerCase() === n.toLowerCase())) {
+        // Asked only when an invitation can go out at all (a mail account), or the friend would share
+        // an address for nothing.
+        if (!f[0]?.emails[0] && f.length <= 1 && mail?.connected() && known.friends?.some((x) => x.name.toLowerCase() === n.toLowerCase())) {
           ctx?.onStatus?.(`Waiting for ${n} to share an email`)
           asked.set(n, friends.ask(n, 'contact_request', { field: 'email' }, 125000).catch(() => ({ error: 'not reachable' })))
         }
