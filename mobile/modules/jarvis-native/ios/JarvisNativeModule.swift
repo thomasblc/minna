@@ -1,3 +1,4 @@
+import CryptoKit
 import ExpoModulesCore
 import MapKit
 import UIKit
@@ -10,15 +11,26 @@ public class JarvisNativeModule: Module {
     // Launch arguments, so the Mac can start a scripted probe: devicectl ... launch <id> --probe
     Function("launchArgs") { () -> [String] in ProcessInfo.processInfo.arguments }
 
-    // One line to stdout and to Documents/jarvis.log, which the Mac copies with devicectl (so a
-    // test never has to hold a console session, whose end kills the app).
-    Function("log") { (line: String) in
-      let stamped = "\(ISO8601DateFormatter().string(from: Date())) \(line)\n"
-      FileHandle.standardOutput.write(stamped.data(using: .utf8)!)
-      let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("jarvis.log")
-      if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(stamped.data(using: .utf8)!); try? h.close() }
-      else { try? stamped.data(using: .utf8)!.write(to: url) }
+    // Documents holds the SDK's home (.qvac: models, the kv-cache of conversations), the P2P identity
+    // and generated images. None of it may reach an iCloud or device backup: the folder itself is
+    // excluded, which covers everything in it. Logs from before the move to Caches go at first launch.
+    OnCreate {
+      if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first { JarvisLog.noBackup(docs) }
+      JarvisLog.dropOld()
     }
+
+    // One line to stdout and to Library/Caches/jarvis.log, which the Mac copies with devicectl (so a
+    // test never has to hold a console session, whose end kills the app). Caches is never backed up.
+    // What goes in a line is decided in JS: no conversation content unless the debug switch is on.
+    Function("log") { (line: String) in JarvisLog.write(line) }
+
+    // Clears the log files (the debug switch turning off, or running out).
+    Function("clearLog") { () in JarvisLog.clear() }
+
+    // SHA-256 of a file, lowercase hex, nil on any error. models.js checks BotPsy with it before each
+    // load and refuses a file that does not match. Streamed in 4 MB chunks: a 2 GB model never sits
+    // in memory, which a 4 GB iPhone could not afford.
+    AsyncFunction("fileSha256") { (path: String) -> String? in JarvisHash.sha256(path) }.runOnQueue(.global(qos: .userInitiated))
 
     // phys_footprint is the number jetsam uses to kill the app; os_proc_available_memory is
     // how much more iOS will let it take before that happens.
@@ -94,41 +106,153 @@ public class JarvisNativeModule: Module {
         // fromLat/fromLon: where the phone is (when known). A named start is found near it first,
         // then the destination is found near the start.
         var origin: CLLocation? = (fromLat != nil && fromLon != nil) ? CLLocation(latitude: fromLat!, longitude: fromLon!) : nil
-        func search(_ q: String, radius: Double?) async -> [MKMapItem] {
+        // Candidates from near a point (required region, widening) and from anywhere; the best match
+        // with the request wins, then the closest. "Nearest pharmacy" goes to the nearest pharmacy;
+        // "Lugano station" to Lugano even from Cyprus.
+        // Words are compared in a canonical form: "macdonald" is McDonald's, "marinas" is marina, and
+        // one letter apart still matches in a long word.
+        func canon(_ w: String) -> String {
+          var w = w
+          if w.hasPrefix("mac") && w.count > 5 { w = "mc" + w.dropFirst(3) }
+          if w.count > 5 && w.hasSuffix("s") { w.removeLast() }
+          return w
+        }
+        let STOP: Set<String> = ["the", "nearest", "closest", "nearby", "near", "next", "close", "around", "best", "good", "cheap", "open", "some", "any", "one", "from", "with", "and"]
+        func words(_ t: String) -> [String] {
+          t.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+            .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 3 }.map(canon)
+        }
+        func alike(_ a: String, _ b: String) -> Bool {
+          if a == b { return true }
+          guard a.count >= 6, b.count >= 6, abs(a.count - b.count) <= 1 else { return false }
+          let x = Array(a), y = Array(b)
+          var d = Array(0...y.count)
+          for i in 1...x.count {
+            var prev = d[0]; d[0] = i
+            for j in 1...y.count { let t = d[j]; d[j] = min(d[j] + 1, d[j - 1] + 1, prev + (x[i - 1] == y[j - 1] ? 0 : 1)); prev = t }
+          }
+          return d[y.count] <= 1
+        }
+        func hits(_ want: [String], _ text: String) -> Set<String> {
+          let have = words(text)
+          return Set(want.filter { w in have.contains { alike(w, $0) } })
+        }
+        // How a candidate answers the request, compared in this order:
+        // 1. the towns asked ("Lugano station" is in Lugano, "Limassol Old Port" in Limassol): a word of
+        //    the request is a town when some candidate lies there, and a candidate has it in its town,
+        //    region, country or name;
+        // 2. the other words: in its name (double), else in its street; a long word beats two short ones;
+        // 3. within 3, 15, 80 km or further from the point (the search radii);
+        // 4. unless the request says nearest: the fewest words of its name not asked, its own town aside
+        //    ("Limassol Marina", not "Marina Al Merstani" for "the marina");
+        // 5. unless the request says nearest: the shortest name (the station "Lugano", not "Lugano Paradiso");
+        // 6. the closest.
+        // At step 2 the kind Apple gives a place answers a word as its name does, never on top of it
+        // (Limassol Marina has no kind, and a bonus once sent "the marina" to one 16 km away). A place
+        // whose kind sits in its name unasked loses 6: "Limassol Marina Pharmacy" is not the marina.
+        // Words whose Apple Maps kind has another name.
+        let KINDS: [String: Set<String>] = ["supermarket": ["FoodMarket"], "grocery": ["FoodMarket"], "station": ["PublicTransport"],
+                                            "metro": ["PublicTransport"], "subway": ["PublicTransport"], "doctor": ["Hospital"]]
+        func townText(_ it: MKMapItem) -> String {
+          let pm = it.placemark
+          return [pm.locality, pm.subAdministrativeArea, pm.administrativeArea, pm.country].compactMap { $0 }.joined(separator: " ")
+        }
+        func judge(_ it: MKMapItem, _ want: [String], towns: Set<String>) -> (town: Int, score: Int, extra: Int, size: Int, covered: Set<String>) {
+          let len = { (s: Set<String>) in s.reduce(0) { $0 + $1.count } }
+          // The town in its name counts again: the station called "Lugano" before the one in Melide.
+          let town = hits(Array(towns), townText(it) + " " + (it.name ?? ""))
+          let townInName = hits(Array(towns), it.name ?? "")
+          let rest = want.filter { !towns.contains($0) }
+          var name = hits(rest, it.name ?? "")
+          var kind = 0
+          if let c = it.pointOfInterestCategory?.rawValue.replacingOccurrences(of: "MKPOICategory", with: "") {
+            let k = c.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
+            // Its kind answers a word as its name would: "the nearest pharmacy" is the Pharmacie
+            // Centrale next door, not a place called "Pharmacy" 3,000 km away (seen in Paris, 2026-11-18).
+            let kw = words(k)
+            let asKind = Set(rest.filter { w in kw.contains { alike(w, $0) } || (KINDS[w]?.contains(c) ?? false) })
+            if hits(want, k).isEmpty, asKind.isEmpty, !hits(kw, it.name ?? "").isEmpty { kind = -6 }
+            name.formUnion(asKind)
+          }
+          let street = hits(rest, it.placemark.thoroughfare ?? "").subtracting(name)
+          let own = words(townText(it))
+          let extra = words(it.name ?? "").filter { w in !want.contains { alike($0, w) } && !own.contains(w) }.count
+          return (len(town) + len(townInName), 2 * len(name) + len(street) + kind, extra, words(it.name ?? "").count, name.union(street).union(town))
+        }
+        func search(_ q: String, around: CLLocation?, radius: Double?) async -> [MKMapItem] {
           let r = MKLocalSearch.Request()
           r.naturalLanguageQuery = q
-          if let o = origin, let m = radius {
+          if let o = around, let m = radius {
             r.region = MKCoordinateRegion(center: o.coordinate, latitudinalMeters: m * 2, longitudinalMeters: m * 2)
             if #available(iOS 18.0, *) { r.regionPriority = .required }
           } else if let n = near { r.region = n }
           return (try? await MKLocalSearch(request: r).start().mapItems) ?? []
         }
-        // Candidates from near the start (required region, widening) and from anywhere; the one whose
-        // name shares the most words with the request wins, then the closest. "Nearest pharmacy"
-        // goes to the nearest pharmacy; "Lugano station" to Lugano even from Cyprus.
-        func words(_ t: String) -> Set<String> {
-          Set(t.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
-            .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 3 })
-        }
-        func find(_ q: String) async -> MKMapItem? {
+        func best(_ q: String, around: CLLocation?) async -> (item: MKMapItem, covered: Set<String>, want: [String], towns: Set<String>)? {
           var items: [MKMapItem] = []
-          if origin != nil { for m in [3_000.0, 15_000.0, 80_000.0] { let near = await search(q, radius: m); if !near.isEmpty { items += near; break } } }
-          items += await search(q, radius: nil)
+          async let anywhere = search(q, around: around, radius: nil)
+          if around != nil { for m in [3_000.0, 15_000.0, 80_000.0] { let n = await search(q, around: around, radius: m); if !n.isEmpty { items += n; break } } }
+          items += await anywhere
           guard !items.isEmpty else { return nil }
-          let want = words(q)
-          // A word naming the place's town or region ("Lugano", "Turin") says which place is meant
-          // more than a word of its name ("station", "pharmacy"): it counts double.
-          func score(_ it: MKMapItem) -> Int {
-            let pm = it.placemark
-            let named = want.intersection(words([it.name, pm.thoroughfare].compactMap { $0 }.joined(separator: " "))).count
-            let town = want.intersection(words([pm.locality, pm.subAdministrativeArea, pm.administrativeArea, pm.country].compactMap { $0 }.joined(separator: " "))).count
-            return named + 2 * town
-          }
+          let all = words(q)
+          let nearest = all.contains { ["nearest", "closest", "nearby"].contains($0) }
+          let want = all.filter { !STOP.contains($0) }
+          let towns = Set(want.filter { w in items.contains { !hits([w], townText($0)).isEmpty } })
           func dist(_ it: MKMapItem) -> Double {
-            guard let o = origin else { return 0 }
+            guard let o = around else { return 0 }
             return o.distance(from: CLLocation(latitude: it.placemark.coordinate.latitude, longitude: it.placemark.coordinate.longitude))
           }
-          return items.max { a, b in score(a) != score(b) ? score(a) < score(b) : dist(a) > dist(b) }
+          func band(_ d: Double) -> Int { [3_000.0, 15_000, 80_000].firstIndex { d < $0 } ?? 3 }
+          let ranked = items.map { (it: $0, j: judge($0, want, towns: towns), d: dist($0)) }.sorted { a, b in
+            if a.j.town != b.j.town { return a.j.town > b.j.town }
+            if a.j.score != b.j.score { return a.j.score > b.j.score }
+            if band(a.d) != band(b.d) { return band(a.d) < band(b.d) }
+            if !nearest, a.j.extra != b.j.extra { return a.j.extra < b.j.extra }
+            if !nearest, a.j.size != b.j.size { return a.j.size < b.j.size }
+            return a.d < b.d
+          }
+          guard let top = ranked.first else { return nil }
+          // The ranking, in Library/Caches/route-debug.txt: what Apple Maps gave and why one won.
+          // It names the places asked for, so only with the debug switch on.
+          if JarvisLog.debug {
+            let dbg = "\(Date()) \"\(q)\" towns \(towns.sorted()) nearest \(nearest)\n" + ranked.prefix(8).map { "  \($0.it.name ?? "?") | \($0.it.pointOfInterestCategory?.rawValue ?? "-") | town \($0.j.town) score \($0.j.score) extra \($0.j.extra) | \(Int($0.d)) m" }.joined(separator: "\n") + "\n"
+            let f = JarvisLog.dir.appendingPathComponent("route-debug.txt")
+            let size = (try? FileManager.default.attributesOfItem(atPath: f.path)[.size] as? Int) ?? 0
+            if size < 200_000, let h = try? FileHandle(forWritingTo: f) { h.seekToEndOfFile(); h.write(dbg.data(using: .utf8)!); try? h.close() } else { try? dbg.write(to: f, atomically: true, encoding: .utf8); JarvisLog.noBackup(f) }
+          }
+          return (top.it, top.j.covered, want, towns)
+        }
+        // "McDonald's at the old port", "McDonald's old port": the words the winner does not cover name
+        // a landmark. Find the landmark, then the place nearest to it, not nearest to the user.
+        let LINK = try! NSRegularExpression(pattern: "\\s+(?:at|near|by|next to|close to|around|in front of|behind)\\s+(?:the\\s+)?", options: .caseInsensitive)
+        func find(_ q: String) async -> MKMapItem? {
+          let ns = q as NSString
+          if let m = LINK.firstMatch(in: q, range: NSRange(location: 0, length: ns.length)) {
+            let what = ns.substring(to: m.range.location), mark = ns.substring(from: m.range.location + m.range.length)
+            if !what.isEmpty, !mark.isEmpty, let lm = await best(mark, around: origin),
+               let hit = await best(what, around: CLLocation(latitude: lm.item.placemark.coordinate.latitude, longitude: lm.item.placemark.coordinate.longitude)), !hit.covered.isEmpty {
+              return hit.item
+            }
+          }
+          guard let top = await best(q, around: origin) else { return nil }
+          let rest = top.want.filter { !top.covered.contains($0) }
+          // Only the town matched ("Limassol Old Port": Apple Maps names the port in Greek): look for
+          // the other words alone, around the place found in that town, and keep it if close (15 km).
+          if !rest.isEmpty, top.covered.isSubset(of: top.towns) {
+            let there = CLLocation(latitude: top.item.placemark.coordinate.latitude, longitude: top.item.placemark.coordinate.longitude)
+            if let alone = await best(rest.joined(separator: " "), around: there), !alone.covered.isEmpty,
+               there.distance(from: CLLocation(latitude: alone.item.placemark.coordinate.latitude, longitude: alone.item.placemark.coordinate.longitude)) < 15_000 {
+              return alone.item
+            }
+            return top.item
+          }
+          if !top.covered.isEmpty, !rest.isEmpty, let lm = await best(rest.joined(separator: " "), around: origin), lm.covered == Set(rest) {
+            let what = top.want.filter { top.covered.contains($0) }.joined(separator: " ")
+            if let hit = await best(what, around: CLLocation(latitude: lm.item.placemark.coordinate.latitude, longitude: lm.item.placemark.coordinate.longitude)), !hit.covered.isEmpty {
+              return hit.item
+            }
+          }
+          return top.item
         }
         var source: MKMapItem
         if let q = fromQuery, !q.isEmpty {
@@ -221,5 +345,70 @@ public class JarvisNativeModule: Module {
           let dur = r["duration"] as? Double, let dist = r["distance"] as? Double,
           let g = r["geometry"] as? [String: Any], let cs = g["coordinates"] as? [[Double]] else { return nil }
     return (dur, dist, cs.compactMap { $0.count >= 2 ? CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) : nil })
+  }
+}
+
+// The app's log. Library/Caches: never in an iCloud or device backup, and iOS may empty it under
+// storage pressure, which is fine for a log. The Mac reads it with devicectl (appDataContainer,
+// Library/Caches/jarvis.log). Capped at 1 MB: the previous MB is kept as jarvis.log.1, as on Android.
+enum JarvisLog {
+  static let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+  static let file = dir.appendingPathComponent("jarvis.log")
+  static let older = dir.appendingPathComponent("jarvis.log.1")
+  static let lock = NSLock()
+  // The debug switch, set by src/logcontent.js (--debug-log=on): state "log.content.until", the
+  // epoch ms until which content may be logged (24 h). Content stays out of the files otherwise.
+  static var debug: Bool {
+    (Double(UserDefaults.standard.string(forKey: "jarvis.log.content.until") ?? "") ?? 0) > Date().timeIntervalSince1970 * 1000
+  }
+
+  static func write(_ line: String) {
+    let data = "\(ISO8601DateFormatter().string(from: Date())) \(line)\n".data(using: .utf8)!
+    FileHandle.standardOutput.write(data)
+    lock.lock(); defer { lock.unlock() }
+    let fm = FileManager.default
+    if ((try? fm.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0) > 1_000_000 {
+      try? fm.removeItem(at: older); try? fm.moveItem(at: file, to: older)
+    }
+    if let h = try? FileHandle(forWritingTo: file) { h.seekToEndOfFile(); h.write(data); try? h.close() }
+    else { try? data.write(to: file); noBackup(file) }
+  }
+
+  // Caches is already left out of backups; the flag makes it explicit for each file we create.
+  static func noBackup(_ url: URL) {
+    var u = url; var v = URLResourceValues(); v.isExcludedFromBackup = true
+    try? u.setResourceValues(v)
+  }
+
+  static func clear() {
+    lock.lock(); defer { lock.unlock() }
+    for f in [file, older, dir.appendingPathComponent("route-debug.txt")] { try? FileManager.default.removeItem(at: f) }
+  }
+
+  // The files the app wrote in Documents before 2026-11-25 (backed up, with conversation content).
+  static func dropOld() {
+    guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+    for n in ["jarvis.log", "route-debug.txt"] { try? FileManager.default.removeItem(at: docs.appendingPathComponent(n)) }
+  }
+}
+
+enum JarvisHash {
+  static func sha256(_ path: String) -> String? {
+    let p = path.hasPrefix("file://") ? (URL(string: path)?.path ?? path) : path
+    guard let h = FileHandle(forReadingAtPath: p) else { return nil }
+    defer { try? h.close() }
+    var hash = SHA256()
+    while true {
+      // read returns nil (or empty data) at the end of the file and throws on a read error.
+      let ok: Bool? = autoreleasepool {
+        do {
+          guard let chunk = try h.read(upToCount: 4 << 20), !chunk.isEmpty else { return false }
+          hash.update(data: chunk); return true
+        } catch { return nil }
+      }
+      guard let more = ok else { return nil }
+      if !more { break }
+    }
+    return hash.finalize().map { String(format: "%02x", $0) }.joined()
   }
 }
