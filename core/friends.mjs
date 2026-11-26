@@ -182,6 +182,9 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       // The connection itself is kept: with conn null, the close handler never matched and a friend
       // who left stayed online (asks then waited 8 s on a dead connection).
       peers.set(pk, { conn, send })
+      // Our hello went out when the connection opened, maybe before we accepted this friend's new
+      // invite: answer theirs once with our proofs, so their invite closes. A reply is never answered.
+      if (!msg.reply && pendingAccepts.length) send({ type: 'hello', reply: true, name, publicKey: id.publicKey, proofs: pendingAccepts.map((s) => proofOf(s, id.publicKey)), iproofs: [...invites.keys()].map((s) => proofOf(s, id.publicKey)) })
       return
     }
     if (!known(pk)) return

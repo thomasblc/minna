@@ -91,3 +91,23 @@ test('the inviter lost its list but kept its key: both sides end on a shared top
   connect(c.swarm(), a.f.publicKey, { type: 'hello', name: 'A', publicKey: a.f.publicKey, proofs: [], iproofs: [proof(s, a.f.publicKey)] })
   assert.deepEqual(c.files.friends, [{ name: 'A', publicKey: a.f.publicKey, topic: 'aa' }])
 })
+
+test('the accepting side connected before it accepted: its proof still reaches the inviter', async () => {
+  // A (inviter) and B know each other. B's connection to A opened before B accepted A's new invite,
+  // so B's opening hello had no proof. When A's hello arrives, B answers once with the proof.
+  const a = jarvis('A')
+  const b = jarvis('B', [{ name: 'A', publicKey: a.f.publicKey, topic: 'aa' }])
+  const sent = []
+  const conn = new EventEmitter(); conn.remotePublicKey = Buffer.from(a.f.publicKey, 'hex'); conn.write = (x) => sent.push(JSON.parse(String(x)))
+  b.swarm().emit('connection', conn, {})
+  assert.deepEqual(sent[0].proofs, []) // opening hello, before the accept
+  const code = await a.f.invite('Bob')
+  await b.f.accept(code)
+  conn.emit('data', Buffer.from(JSON.stringify({ type: 'hello', name: 'A', publicKey: a.f.publicKey, proofs: [], iproofs: [] }) + '\n'))
+  const reply = sent.find((m) => m.type === 'hello' && m.reply)
+  assert.ok(reply && reply.proofs.includes(proof(secretOf(code), b.f.publicKey)))
+  // A reply is not answered again (no ping-pong).
+  const n = sent.length
+  conn.emit('data', Buffer.from(JSON.stringify({ type: 'hello', reply: true, name: 'A', publicKey: a.f.publicKey, proofs: [] }) + '\n'))
+  assert.equal(sent.length, n)
+})
