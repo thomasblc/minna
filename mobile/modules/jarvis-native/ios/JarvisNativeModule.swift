@@ -25,6 +25,7 @@ public class JarvisNativeModule: Module {
           return (try? u.resourceValues(forKeys: [.isExcludedFromBackupKey]))?.isExcludedFromBackup.map { String($0) } ?? "unknown"
         }
         JarvisLog.write("BACKUP excluded: Documents \(flag(docs)), .qvac/kv-cache \(flag(docs.appendingPathComponent(".qvac/kv-cache")))")
+        JarvisKeys.dropStale(docs)
       }
       JarvisLog.dropOld()
     }
@@ -450,6 +451,14 @@ enum JarvisKeys {
 
   // nil only when nothing was ever kept; throws on a read error (locked before the first unlock,
   // any Keychain error) or on bytes that are not the {publicKey, secretKey} JSON.
+  // The {publicKey, secretKey} JSON with two hex strings: what load accepts and save stores.
+  static func valid(_ d: Data) -> Bool {
+    guard let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+          let pk = obj["publicKey"] as? String, let sk = obj["secretKey"] as? String else { return false }
+    let hex = { (s: String) in !s.isEmpty && s.count % 2 == 0 && s.allSatisfy(\.isHexDigit) }
+    return hex(pk) && hex(sk)
+  }
+
   static func load() throws -> String? {
     var q = base
     q[kSecReturnData as String] = true
@@ -457,16 +466,33 @@ enum JarvisKeys {
     var out: CFTypeRef?
     let s = SecItemCopyMatching(q as CFDictionary, &out)
     if s == errSecItemNotFound { return nil }
+    // Locked before the first unlock: the key is fine, only not readable yet (no reason to reset it).
+    if s == errSecInteractionNotAllowed { throw JarvisKeysError("The friends identity cannot be read until the phone is unlocked once.") }
     guard s == errSecSuccess else { throw JarvisKeysError("The friends identity could not be read (keychain error \(s)).") }
-    guard let d = out as? Data, let json = String(data: d, encoding: .utf8),
-          let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
-          obj["publicKey"] is String, obj["secretKey"] is String
+    guard let d = out as? Data, let json = String(data: d, encoding: .utf8), valid(d)
     else { throw JarvisKeysError("The friends identity kept on this phone is damaged.") }
     return json
   }
 
+  // Keychain items outlive an uninstall, the friends list (Documents/p2p) does not. A key from an
+  // earlier install would let whoever has this phone next speak as it to the old friends, so it goes
+  // at the first launch of a new install: no UserDefaults marker (wiped with the app) and no friends
+  // file. An update keeps both, so its key stays.
+  static func dropStale(_ docs: URL) {
+    let mark = "jarvis.keys.install"
+    guard !UserDefaults.standard.bool(forKey: mark) else { return }
+    let p2p = docs.appendingPathComponent("p2p")
+    let fm = FileManager.default
+    if !fm.fileExists(atPath: p2p.appendingPathComponent("friends.json").path), !fm.fileExists(atPath: p2p.appendingPathComponent("identity.json").path) {
+      let s = SecItemDelete(base as CFDictionary)
+      if s == errSecSuccess { JarvisLog.write("KEYS friends identity from an earlier install removed") }
+    }
+    UserDefaults.standard.set(true, forKey: mark)
+  }
+
   static func save(_ json: String, replace: Bool) -> String? {
     guard let d = json.data(using: .utf8), !d.isEmpty else { return "empty identity" }
+    guard valid(d) else { return "not an identity" }
     let attrs: [String: Any] = [
       kSecValueData as String: d,
       kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
