@@ -235,19 +235,31 @@ const friendsBox = {
   // null: none yet, the worker makes one and hands it back to be kept.
   // A kept identity that cannot be read stops friends (an error), never makes a new one: a new identity
   // would end every pairing for good.
+  // offReason: why friends are off, for Settings. 'locked': the iPhone was not unlocked since it
+  // started (try again later, never reset); 'damaged': the key cannot be read (try again, or reset);
+  // 'unsaved': a new key could not be kept (until Jarvis restarts).
   async identity () {
-    if (this.forceNew) return null // the user chose Reset identity: a new one replaces the unreadable one
+    if (this.forceNew) return null // the user chose Reset key: a new one replaces the unreadable one
     let kept
-    try { kept = await p2pIdentityLoad() } catch { this.identityError = true; throw new Error('The friends identity on this phone could not be read, so friends are off.') }
+    try { kept = await p2pIdentityLoad() } catch (e) {
+      this.offReason = /unlocked/i.test(String(e?.message)) ? 'locked' : 'damaged'
+      throw new Error(this.offReason === 'locked' ? 'Friends wait until the phone is unlocked once.' : 'The friends identity on this phone could not be read, so friends are off.')
+    }
     if (kept === undefined) return undefined
+    const old = new File(Paths.document, 'p2p', 'identity.json')
     if (kept) {
       let id = null; try { id = JSON.parse(kept) } catch {}
-      if (id?.secretKey && id?.publicKey) return id
-      this.identityError = true
-      throw new Error('The friends identity on this phone is damaged, so friends are off.')
+      if (!(id?.secretKey && id?.publicKey)) { this.offReason = 'damaged'; throw new Error('The friends identity on this phone is damaged, so friends are off.') }
+      // A plaintext copy left by a move that stopped halfway (the app died before deleting it).
+      if (old.exists) {
+        try {
+          const was = JSON.parse(await old.text())
+          if (was?.secretKey === id.secretKey) { old.delete(); log('FRIENDS plaintext copy of the identity deleted') } else log('FRIENDS a different identity file is still in the p2p folder: left as it is')
+        } catch { log('FRIENDS the p2p identity file could not be checked') }
+      }
+      return id
     }
     // An identity made before (in the p2p folder) moves into the Keystore, then the file goes.
-    const old = new File(Paths.document, 'p2p', 'identity.json')
     if (!old.exists) return null
     try {
       const id = JSON.parse(await old.text())
@@ -279,17 +291,32 @@ const friendsBox = {
       this.forceNew = false
       log(err ? `FRIENDS new identity not kept: ${err}` : 'FRIENDS new identity kept in the Keystore')
       // Not kept: friends made now would be lost at the next launch. Friends stay off instead.
-      if (err) { this.failed = true; throw new Error('The friends identity could not be kept on this phone, so friends are off.') }
+      if (err) { this.failed = true; this.offReason = 'unsaved'; throw new Error('The friends identity could not be kept on this phone, so friends are off.') }
       this.kept = r.created
     }
     this.started = true
+    this.offReason = null
     this.publicKey = r.publicKey
     log(`FRIENDS started, ${r.friends.length} friend(s)${identity !== undefined ? ', identity from the Keystore' : ''}`)
   },
-  /** Settings, after a warning: a new identity replaces one that cannot be read. Every pairing ends. */
-  resetIdentity () {
-    if (!this.identityError) return Promise.reject(new Error('The friends identity is fine.'))
-    this.identityError = false; this.failed = false; this.forceNew = true
+  /** Settings > Try again: read the key again (a one-off error, or the phone now unlocked). */
+  retry () {
+    if (this.offReason === 'unsaved') return Promise.reject(new Error('Restart Jarvis to try again.'))
+    this.offReason = null
+    return this.start()
+  },
+  /**
+   * Settings > Reset key, after a warning: a new identity replaces one that cannot be read, and every
+   * pairing ends. The key is read once more first: a key that reads now is never replaced.
+   */
+  async resetIdentity () {
+    if (this.offReason !== 'damaged') throw new Error('Only a damaged key can be reset.')
+    try {
+      const k = await p2pIdentityLoad()
+      let id = null; try { id = JSON.parse(k || 'null') } catch {}
+      if (id?.secretKey && id?.publicKey) { this.offReason = null; return this.start() }
+    } catch (e) { if (/unlocked/i.test(String(e?.message))) { this.offReason = 'locked'; throw new Error('Friends wait until the phone is unlocked once.') } }
+    this.forceNew = true
     return this.start()
   },
   /** The calendar changed (or an hour passed): the friends' answers follow it. */
@@ -367,7 +394,8 @@ export default function App () {
   useEffect(() => { secureScreen(!!wallet.phrase || wallet.restore != null) }, [wallet.phrase, wallet.restore])
   const [friendList, setFriendList] = useState([])
   const [friendCode, setFriendCode] = useState(null) // { mine?, input?, busy, error }
-  const [friendIdBroken, setFriendIdBroken] = useState(false) // the identity cannot be read: friends are off
+  const [friendsOff, setFriendsOff] = useState(null) // friendsBox.offReason: why friends are off, or null
+  const showFriendsOff = () => setFriendsOff(friendsBox.offReason || null)
   async function refreshFriends () {
     try {
       const l = await friendsBox.list()
@@ -381,12 +409,12 @@ export default function App () {
   async function inviteFriend () {
     const name = (friendCode?.name || '').trim()
     setFriendCode({ ...friendCode, busy: true })
-    try { const code = await friendsBox.invite(name); setFriendCode({ mine: code }); Share.share({ message: code }).catch(() => {}) } catch (e) { setFriendCode({ ...friendCode, busy: false, error: String(e?.message || e) }) }
+    try { const code = await friendsBox.invite(name); setFriendCode({ mine: code }); Share.share({ message: code }).catch(() => {}) } catch (e) { setFriendCode({ ...friendCode, busy: false, error: String(e?.message || e) }); showFriendsOff() }
   }
   async function addFriend () {
     const code = friendCode?.input || ''
     setFriendCode({ ...friendCode, busy: true, error: null })
-    try { const who = await friendsBox.accept(code.trim(), (friendCode?.name || '').trim() || null); setFriendCode(null); add({ k: 'note', text: `${who} added. Their Jarvis connects when both phones are online.` }); setTimeout(refreshFriends, 4000) } catch (e) { setFriendCode({ ...friendCode, busy: false, error: String(e?.message || e) }) }
+    try { const who = await friendsBox.accept(code.trim(), (friendCode?.name || '').trim() || null); setFriendCode(null); add({ k: 'note', text: `${who} added. Their Jarvis connects when both phones are online.` }); setTimeout(refreshFriends, 4000) } catch (e) { setFriendCode({ ...friendCode, busy: false, error: String(e?.message || e) }); showFriendsOff() }
   }
   const [mailForm, setMailForm] = useState(null) // { step, address, password, busy, error, help }
   // As on the Mac: the address first (Jarvis finds the servers and the provider's app password page),
@@ -518,7 +546,7 @@ export default function App () {
       if (FEATURES.images.hidden) { /* no SDXS on this platform */ } else if ((!only || only.includes('images')) && !getState('images.compiled')) { if (await prepare('images')) setState('images.compiled', true) }
       else if (!only || only.includes('images')) setStandby('images')
       log(`PROFILE ${PROFILE}`)
-      if (getState('friends.count', 0) > 0) friendsBox.start().then(refreshFriends).catch((e) => { log(`FRIENDS start failed ${e?.message || e}`); setFriendIdBroken(!!friendsBox.identityError) })
+      if (getState('friends.count', 0) > 0) friendsBox.start().then(refreshFriends).catch((e) => { log(`FRIENDS start failed ${e?.message || e}`); showFriendsOff() })
       if (args.includes('--probe') && !globalThis.__jarvisProbed) { globalThis.__jarvisProbed = true; probe() }
     })()
   }, [])
@@ -1385,17 +1413,24 @@ export default function App () {
               )
             : null}
           <Text style={s.h3}>Friends</Text>
-          {friendIdBroken
+          {friendsOff
             ? (
               <View style={[s.row, { gap: 8 }]}>
-                <Text style={[s.muted, { flex: 1 }]}>Friends are off: their key on this phone cannot be read.</Text>
-                <Pressable
-                  accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]}
-                  onPress={() => Alert.alert('Reset friends key?', 'Every friend has to add you again with a new code.', [
-                    { text: 'Keep', style: 'cancel' },
-                    { text: 'Reset', style: 'destructive', onPress: () => friendsBox.resetIdentity().then(() => { setFriendIdBroken(false); refreshFriends() }).catch((e) => { log(`FRIENDS reset failed ${e?.message || e}`); setFriendIdBroken(!!friendsBox.identityError) }) }
-                  ])}
-                ><Text style={s.btnSmallText}>Reset key</Text></Pressable>
+                <Text style={[s.muted, { flex: 1 }]}>{friendsOff === 'locked' ? 'Friends wait until the phone is unlocked once.' : friendsOff === 'unsaved' ? 'Friends are off: their key could not be saved. Restart Jarvis.' : 'Friends are off: their key on this phone cannot be read.'}</Text>
+                {friendsOff !== 'unsaved'
+                  ? <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => friendsBox.retry().then(() => { showFriendsOff(); refreshFriends() }).catch((e) => { log(`FRIENDS retry failed ${e?.message || e}`); showFriendsOff() })}><Text style={s.btnSmallText}>Try again</Text></Pressable>
+                  : null}
+                {friendsOff === 'damaged'
+                  ? (
+                    <Pressable
+                      accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]}
+                      onPress={() => Alert.alert('Reset friends key?', 'Every friend has to add you again with a new code.', [
+                        { text: 'Keep', style: 'cancel' },
+                        { text: 'Reset', style: 'destructive', onPress: () => friendsBox.resetIdentity().then(() => { showFriendsOff(); refreshFriends() }).catch((e) => { log(`FRIENDS reset failed ${e?.message || e}`); showFriendsOff() }) }
+                      ])}
+                    ><Text style={s.btnSmallText}>Reset key</Text></Pressable>
+                    )
+                  : null}
               </View>
               )
             : null}
