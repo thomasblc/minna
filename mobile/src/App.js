@@ -328,11 +328,13 @@ const friendsBox = {
     await this.start()
     const l = await bare.friendsList()
     if (l.notes?.length) { try { this.onNotes?.(l.notes) } catch {} }
+    if (l.asks?.length) { try { this.onAsked?.(l.asks) } catch {} }
     return l
   },
   async invite (name) { await this.start(); return (await bare.friendsInvite(name)).code },
   async accept (code, name) { await this.start(); return (await bare.friendsAccept(code, name)).friend },
-  async remove (publicKey) { await this.start(); return (await bare.friendsRemove(publicKey)).removed }
+  async remove (publicKey) { await this.start(); return (await bare.friendsRemove(publicKey)).removed },
+  async rename (publicKey, name) { await this.start(); return (await bare.friendsRename(publicKey, name)).name }
 }
 
 // The writer role on a phone (getState('phone.writer')): after a plain look-up, BotPsy itself
@@ -410,7 +412,19 @@ export default function App () {
       setFriendList(l.friends); setState('friends.count', l.friends.length); setState('friends.names', l.friends.map((f) => f.name).filter(Boolean)); ctx.current.tools = toolsNow(); ctx.current.friends = getState('friends.names', [])
     } catch {}
   }
-  useEffect(() => { const t = setInterval(() => { if (friendsBox.started) refreshFriends() }, 20000); return () => clearInterval(t) }, [])
+  // Every 4 s while friends are on: a friend's question shows in the chat within seconds.
+  useEffect(() => { const t = setInterval(() => { if (friendsBox.started) refreshFriends() }, 4000); return () => clearInterval(t) }, [])
+  // A friend's Jarvis asked whether this user is free: a quiet line in the chat. The time and the
+  // answer only (both from our own code: the allowlisted "when" and our busy slots), never in the log.
+  useEffect(() => {
+    friendsBox.onAsked = (asks) => {
+      for (const a of asks) {
+        const said = String(a.answer || '') === 'free' ? 'free' : String(a.answer || '').replace(/^busy /, 'busy, ')
+        add({ k: 'note', text: `${a.from} asked if you're free ${a.when}. Answered: ${said}.` })
+        log(`FRIENDS asked by a friend (${hide(String(a.when || ''))})`)
+      }
+    }
+  }, [])
   useEffect(() => { friendsBox.onNotes = (notes) => { for (const n of notes) { add({ k: 'note', text: `${n.from}'s Jarvis: ${n.text}` }); log(`FRIENDS note received (${hide(n.text)})`) } } }, [])
   // The user names the friend (when inviting, or when adding a code): the other Jarvis never
   // chooses the name it is known by here.
@@ -556,6 +570,7 @@ export default function App () {
       log(`PROFILE ${PROFILE}`)
       if (getState('friends.count', 0) > 0) friendsBox.start().then(refreshFriends).catch((e) => { log(`FRIENDS start failed ${e?.message || e}`); showFriendsOff() })
       if (args.includes('--probe') && !globalThis.__jarvisProbed) { globalThis.__jarvisProbed = true; probe() }
+      if (arg('demo-say', '') && !globalThis.__jarvisDemo) { globalThis.__jarvisDemo = true; demoSay() }
     })()
   }, [])
 
@@ -1041,6 +1056,23 @@ export default function App () {
     await stopListening({ silent: !spoke })
   }
 
+  // --demo-say=<text> [--demo-delay=<s>]: for a recorded demo, the text is typed into the composer and
+  // sent after the delay, shown in the chat like a typed request (the probe's asks are quiet). Like
+  // every launch argument on Android it needs the one-time probe token. It never says yes or no to a
+  // card: a launch argument must not confirm a send.
+  async function demoSay () {
+    const text = decodeURIComponent(arg('demo-say', '')).slice(0, 200)
+    const fp = fastpath(text, { pending: true })
+    if (fp?.kind === 'yes' || fp?.kind === 'no' || fp?.kind === 'unclear') { log('DEMO refused: a demo line never answers a card'); return }
+    for (let i = 0; i < 240 && !modelId('brain'); i++) await new Promise((r) => setTimeout(r, 500))
+    await new Promise((r) => setTimeout(r, Math.max(0, Number(arg('demo-delay', '0')) || 0) * 1000))
+    setInput(text)
+    await new Promise((r) => setTimeout(r, 900))
+    setInput('')
+    log('DEMO say')
+    await ask(text)
+  }
+
   // --probe: the same requests every time, every number to the Mac console. No taps needed.
   async function probe () {
     const m = () => { const x = memory(); return `${Math.round(x.footprintMB)} MB used, ${Math.round(x.availableMB)} MB left` }
@@ -1097,6 +1129,18 @@ export default function App () {
     //   --friends-remove=<name>   remove that friend (as Settings > Remove does), then log the list
     //   --friends-ask-only=<name> no pairing: wait up to 60 s for that friend, then --friends-when/--friends-note
     //   --friends-expire-check    make an invite nobody uses, log the open invites before and after 10.5 min
+    // --friends-rename=<old>:<new>: what this phone calls a friend (Settings shows the same).
+    if (arg('friends-rename', '')) {
+      try {
+        const [from, to] = decodeURIComponent(arg('friends-rename', '')).split(':')
+        const f = (await friendsBox.list()).friends.find((x) => x.name === from)
+        const n = f ? await friendsBox.rename(f.publicKey, to) : null
+        log(`FRIENDS rename ${n ? 'done' : 'not found'}`)
+        await refreshFriends()
+      } catch (e) { log(`FRIENDS failed ${e?.message || e}`) }
+      log('PROBE done')
+      return
+    }
     if (arg('friends-remove', '')) {
       try {
         const name = decodeURIComponent(arg('friends-remove', ''))

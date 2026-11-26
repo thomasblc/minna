@@ -93,7 +93,7 @@ export function busyFor (slots, when, now = new Date()) {
 const topicOf = (secretHex) => crypto.createHash('sha256').update(`jarvis-friends:${secretHex}`).digest()
 const proofOf = (secretHex, pkHex) => crypto.createHmac('sha256', Buffer.from(secretHex, 'hex')).update(pkHex).digest('hex')
 
-export function createFriends ({ name, store, deps, onNote = /** @type {(n: object) => void} */ (() => {}), onLog = /** @type {(e: object) => void} */ (() => {}), busy = /** @type {(when: string) => string[]} */ (() => []) }) {
+export function createFriends ({ name, store, deps, onNote = /** @type {(n: object) => void} */ (() => {}), onLog = /** @type {(e: object) => void} */ (() => {}), onAsked = /** @type {(a: object) => void} */ (() => {}), busy = /** @type {(when: string) => string[]} */ (() => []) }) {
   crypto = deps.crypto
   const { Hyperswarm, hcrypto } = deps
   // A clock that tests can replace (deps.now, deps.setTimeout, deps.clearTimeout).
@@ -251,6 +251,8 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       const slots = busy(when)
       const answer = slots.length ? `busy ${slots.join(', ')}` : 'free'
       onLog({ kind: 'p2p', what: `${friendName(pk)}'s Jarvis asked if you are free ${when}: answered ${answer}` })
+      // For the asked user's chat: this user's own name for the friend, never the peer's.
+      onAsked({ from: friendName(pk), when, answer })
       send({ type: 'answer', id: msg.id, intent: 'free_busy', when, answer })
     } else if (msg.type === 'ask' && msg.intent === 'note') {
       onNote({ from: friendName(pk), text: String(msg.text || '').slice(0, 500) })
@@ -270,6 +272,18 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     name,
     publicKey: id.publicKey,
     list: () => friends.map((f) => ({ name: f.name, theirName: f.theirName || null, online: peers.has(f.publicKey), publicKey: f.publicKey, met: f.met !== false })),
+    /** Renames a friend on this side only (what this user calls them). The name stays unique. */
+    renameFriend (publicKey, newName) {
+      const f = friends.find((x) => x.publicKey === publicKey)
+      if (!f) return null
+      const others = friends.filter((x) => x !== f)
+      const base = String(newName || '').replace(/[^\p{L}\p{N} .'-]/gu, '').trim().slice(0, 40)
+      if (!base) return null
+      let n = base; let i = 2
+      while (others.some((x) => x.name.toLowerCase() === n.toLowerCase())) n = `${base} ${i++}`
+      f.name = n; save()
+      return n
+    },
     /** How many invites are still open (an invite closes once used, or after 10 minutes unused). */
     openInvites,
     /**

@@ -116,6 +116,7 @@ function account ({ conf, password }) {
 // asks for them.
 let friends = null
 const notes = []
+const asks = [] // free/busy questions a friend's Jarvis asked, for the chat (one each, then gone)
 let busyNow = []
 // `identity` (Android): the P2P identity is kept by the app, encrypted with a Keystore key, and passed
 // in ({ publicKey, secretKey } hex, or null when there is none yet). It is then never written to the
@@ -139,6 +140,7 @@ function startFriends ({ dir, name, busy = [], identity }) {
     store,
     deps: { crypto, Hyperswarm, hcrypto },
     onNote: (n) => notes.push({ at: new Date().toISOString(), ...n }),
+    onAsked: (a) => { asks.push({ at: new Date().toISOString(), ...a }); if (asks.length > 50) asks.shift() },
     // Same as the Mac: busy slots set by the user, filtered by the day asked about.
     busy: (when) => busyFor(busyNow, when)
   })
@@ -186,8 +188,9 @@ export default definePlugin({
     }),
     mailRead: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => json({ mails: await account(req).read(req.query || {}) }) }),
     friendsStart: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const f = startFriends(req); const out = { publicKey: f.publicKey, friends: f.list(), ...(created ? { created } : {}) }; created = null; return out } }),
-    friendsList: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => ({ friends: need().list(), notes: notes.splice(0), openInvites: need().openInvites() }) }),
+    friendsList: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => ({ friends: need().list(), notes: notes.splice(0), asks: asks.splice(0), openInvites: need().openInvites() }) }),
     friendsInvite: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ code: await need().invite(req.name ? String(req.name) : null) }) }),
+    friendsRename: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ name: need().renameFriend(String(req.publicKey || ''), String(req.name || '')) }) }),
     friendsRemove: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ removed: await need().removeFriend(String(req.publicKey || '')) }) }),
     friendsAccept: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ friend: await need().accept(String(req.code), req.name ? String(req.name) : null) }) }),
     friendsAsk: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => json(await need().ask(String(req.friend), String(req.intent), req.payload || {}, Number(req.ms) || 8000)) }),
