@@ -407,8 +407,8 @@ async function runTurnInner ({ sdk, modelId, toolbox, text, history = [], ctx, e
   // The user's own address counts when the user spoke of themselves ("email me", "envoie-moi").
   const toSelf = (n) => !!ctx.me && String(n || '').trim().toLowerCase() === String(ctx.me).toLowerCase() && SELF.test(talk)
   const grounded = (n) => /@/.test(String(n || ''))
-    ? wholeAddress(n, talk) || toSelf(n) || isAuthor(n) || calls.some((x) => x.name === 'find_contact' && (inTalk(x.args?.name) || isAuthor(x.args?.name)) && wholeAddress(n, x.text))
-    : inTalk(n) || isAuthor(n) || calls.some((x) => x.name === 'find_contact' && (inTalk(x.args?.name) || isAuthor(x.args?.name)) && nameWords(n).some((w) => String(x.text || '').toLowerCase().includes(w)))
+    ? wholeAddress(n, talk) || toSelf(n) || isAuthor(n) || calls.some((x) => x.name === 'find_contact' && inTalk(x.args?.name) && wholeAddress(n, x.text))
+    : inTalk(n) || isAuthor(n) || calls.some((x) => x.name === 'find_contact' && inTalk(x.args?.name) && nameWords(n).some((w) => String(x.text || '').toLowerCase().includes(w)))
 
   /** The answer, once the tools are done: the writer reads the results, then code-written checks. */
   async function finish (botText, step) {

@@ -27,7 +27,9 @@ const at = (when, d) => when(d).replace(/ (\d{2}:\d{2})$/, ' at $1')
 export function sayInbox (list, { who = '', named = null, about = null, unread = false, limit = 5, when }) {
   if (!list.length) return `No ${unread ? 'unread ' : ''}emails${who}${about ? ` about ${about}` : ''}.`
   const one = (m) => `"${speakable(m.subject, 80) || 'no subject'}" ${at(when, m.at)}`
-  const from = (m) => speakableName(m.from, m.address)
+  // The address-book contact owning the sender's address (m.contact, set by the toolbox) is said by
+  // that name: a reply in the next turn then names a recipient our code checked.
+  const from = (m) => (m.contact ? speakableName(m.contact, m.address) : speakableName(m.from, m.address))
   const [top] = list
   // A sender asked about by name is the contact's own name (`who`), not what the email calls itself.
   if (who) return `${named ? speakableName(named, top.address) : from(top)} ${list.length > 1 ? 'last sent you' : 'sent you'} ${one(top)}.`

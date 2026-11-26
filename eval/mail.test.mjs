@@ -210,3 +210,9 @@ test('the sender said: the contact only on an exact match; names keep their mark
   assert.equal(sayInbox(amazon, { who: ' from Alex Martin', named: 'Alex Martin', when }), 'Alex Martin sent you "Your order" today at 09:05.')
   for (const n of ['प्रिया शर्मा', 'محمّد', 'Renée'.normalize('NFD'), 'O’Brien', "O'Brien", 'José Álvarez']) assert.equal(speakableName(n, 'a@b.co'), n.normalize('NFC'), n)
 })
+
+test('a sender the address book knows is said by the contact\'s name', async () => {
+  const { sayInbox } = await import('../core/mail/say.mjs')
+  const m = { from: 'Paul from Acme', address: 'paul@acme.com', contact: 'Paul Weber', subject: 'Quote', at: new Date(), read: false }
+  assert.equal(sayInbox([m], { unread: true, when: () => 'today 09:05' }), 'One unread email. The newest: Paul Weber, "Quote" today at 09:05.')
+})
