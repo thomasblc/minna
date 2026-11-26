@@ -117,14 +117,22 @@ function account ({ conf, password }) {
 let friends = null
 const notes = []
 let busyNow = []
-function startFriends ({ dir, name, busy = [] }) {
+// `identity` (Android): the P2P identity is kept by the app, encrypted with a Keystore key, and passed
+// in ({ publicKey, secretKey } hex, or null when there is none yet). It is then never written to the
+// p2p folder: a new one is handed back once (`created`) for the app to keep.
+let created = null
+function startFriends ({ dir, name, busy = [], identity }) {
   busyNow = Array.isArray(busy) ? busy.map(String) : []
   if (friends) return friends
   try { fs.mkdirSync(dir, { recursive: true }) } catch {}
   const file = (n) => `${dir}/${n}.json`
+  const kept = identity !== undefined
   const store = {
-    read: (n) => { try { return JSON.parse(fs.readFileSync(file(n), 'utf8')) } catch { return null } },
-    write: (n, v) => fs.writeFileSync(file(n), JSON.stringify(v))
+    read: (n) => {
+      if (n === 'identity' && kept) return identity && typeof identity.secretKey === 'string' && typeof identity.publicKey === 'string' ? { publicKey: identity.publicKey, secretKey: identity.secretKey } : null
+      try { return JSON.parse(fs.readFileSync(file(n), 'utf8')) } catch { return null }
+    },
+    write: (n, v) => { if (n === 'identity' && kept) { created = v; return } fs.writeFileSync(file(n), JSON.stringify(v)) }
   }
   friends = createFriends({
     name: String(name || 'Me').slice(0, 40),
@@ -177,7 +185,7 @@ export default definePlugin({
       }
     }),
     mailRead: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => json({ mails: await account(req).read(req.query || {}) }) }),
-    friendsStart: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const f = startFriends(req); return { publicKey: f.publicKey, friends: f.list() } } }),
+    friendsStart: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const f = startFriends(req); const out = { publicKey: f.publicKey, friends: f.list(), ...(created ? { created } : {}) }; created = null; return out } }),
     friendsList: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => ({ friends: need().list(), notes: notes.splice(0) }) }),
     friendsInvite: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ code: await need().invite(req.name ? String(req.name) : null) }) }),
     friendsAccept: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ friend: await need().accept(String(req.code), req.name ? String(req.name) : null) }) }),

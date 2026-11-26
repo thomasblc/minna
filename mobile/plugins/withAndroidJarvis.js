@@ -31,10 +31,35 @@ function withoutVulkan (config) {
   })
 }
 
+// Release signing with Jarvis's own key, kept outside the repo (scripts/make-release-key.sh writes it
+// to ~/.config/jarvis-signing/). Used only when the build is run with JARVIS_SIGNING=<its .properties>;
+// without it, the release is signed with the debug key as before. Passwords are read from that file
+// at build time, never written into the project.
+function withReleaseSigning (config) {
+  return withAppBuildGradle(config, (cfg) => {
+    if (!cfg.modResults.contents.includes('JARVIS_SIGNING')) {
+      cfg.modResults.contents += `
+// Jarvis: release signing from a key outside the repo (see plugins/withAndroidJarvis.js)
+def jarvisSigning = System.getenv('JARVIS_SIGNING')
+if (jarvisSigning) {
+  def props = new Properties()
+  new File(jarvisSigning).withInputStream { props.load(it) }
+  android {
+    signingConfigs { jarvisRelease { storeFile new File(props['storeFile']); storePassword props['storePassword']; keyAlias props['keyAlias']; keyPassword props['keyPassword'] } }
+    buildTypes { release { signingConfig signingConfigs.jarvisRelease } }
+  }
+}
+`
+    }
+    return cfg
+  })
+}
+
 const PACKAGES = ['com.whatsapp', 'com.google.android.apps.maps']
 
 module.exports = function withAndroidJarvis (config) {
   config = withoutVulkan(config)
+  config = withReleaseSigning(config)
   config = withRestoreFlag(config)
   return withAndroidManifest(config, (cfg) => {
     const manifest = cfg.modResults.manifest
