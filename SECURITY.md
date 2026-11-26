@@ -144,4 +144,4 @@ Planned in phase 1 or 2:
 - **Model swap between check and load** by a same-user attacker. Accepted for the prototype.
 - **Play policy.** SMS permissions and the Accessibility send need a decision per distribution channel.
 - **P2P.** No invite expiry, no remove friend, no size or rate limits.
-- **Lint and types.** Biome and `checkJs` on `core/` are in progress.
+- **Lint and types.** `npm run check` type-checks core/ (strict off, 532 strict errors listed). Biome comes in phase 1.
