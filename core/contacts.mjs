@@ -88,5 +88,5 @@ export function daysUntil ({ month, day }, now = new Date()) {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
   let next = new Date(now.getFullYear(), month - 1, day)
   if (next < today) next = new Date(now.getFullYear() + 1, month - 1, day)
-  return Math.round((next - today) / 86400000)
+  return Math.round((next.getTime() - today.getTime()) / 86400000)
 }

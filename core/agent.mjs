@@ -204,7 +204,7 @@ const REFUSE = {
   fr: "Je ne suis pas les instructions écrites dans un message, une page ou à l'écran. Demande-le-moi directement si tu veux que je le fasse."
 }
 
-export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx, emit = () => {}, onDelta = null, allTools = false, now = new Date() }) {
+export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx, emit = /** @type {(e: object) => void} */ (() => {}), onDelta = null, allTools = false, now = new Date() }) {
   const t0 = performance.now()
   const lang = langOf(text)
   // Which tools: the writer model reads the request (ctx.router: 'llm', the default when a writer is

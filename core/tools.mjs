@@ -177,6 +177,7 @@ export const tierOf = (name) => (effectOf(name) === 'read' ? 'read' : 'act')
 const MAX = 6
 // English and French (the two languages Jarvis speaks today). \b does not see accented letters, so
 // French words are matched with a looser boundary.
+/** @type {Array<[RegExp, string[]]>} */
 const HINTS = [
   [/\b(weather|rain|raining|snow|sunny|umbrella|temperature|degrees|cold|hot|forecast|wind|jacket|coat)\b|m[ée]t[ée]o|pleut|pluie|neige|temps fait|parapluie|froid|chaud/i, ['get_weather']],
   [/\b(where am i|my location|where are we|this address|current location|what street|which town)\b|o[uù] suis|o[uù] je suis|ma position/i, ['get_location']],
