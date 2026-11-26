@@ -81,18 +81,23 @@ export function createMailAccount ({ store, encrypt = null, decrypt = null }) {
      * Latest inbox emails, newest first: { at, from, address, subject, text, read }.
      * `from` (addresses), `about` (words), `unreadOnly`, `limit`. Reading never marks them read.
      */
-    async read ({ from = null, fromName = null, about = null, unreadOnly = false, limit = 5 } = {}) {
+    // sent: the Sent mailbox (IMAP special-use \Sent) instead of the inbox; `to` then filters by
+    // recipient (an address list or a name), like `from` does for the inbox.
+    async read ({ from = null, fromName = null, about = null, unreadOnly = false, limit = 5, sent = false, to = null, toName = null } = {}) {
       if (!conf) return null
       const { user, pass } = login(conf)
       return withImap({ ...conf.imap, user, pass }, async (m) => {
-        const box = await m.select('INBOX')
+        const sentBox = sent ? (await m.list()).find((b) => /\\Sent/i.test(b.flags))?.name : null
+        if (sent && !sentBox) return { noSentBox: true }
+        const box = await m.select(sent ? sentBox : 'INBOX')
+        if (sent) { from = to; fromName = toName; unreadOnly = false }
         let uids
         // A topic is a few words, all of which must appear ("the invoice" finds "Your invoice #123").
         const words = about ? String(about).toLowerCase().split(/[^\p{L}\p{N}@.-]+/u).filter((w) => w.length > 2 && !STOP.has(w)) : []
         const sender = from || (fromName ? [String(fromName).trim()] : null)
         // A search with accents ("Sézane") goes as UTF-8; if the server refuses that, without accents.
         const find = async (build) => { try { return await m.search(build((v) => v)) } catch { return await m.search(build(ascii)) } }
-        if (m.gmail && !sender && !words.length) {
+        if (m.gmail && !sender && !words.length && !sent) {
           // Gmail: the Primary tab only, so "my last emails" are not newsletters and notifications.
           uids = await m.search(`X-GM-RAW ${quote(`category:primary${unreadOnly ? ' is:unread' : ''} newer_than:1y`)}`)
           // Nothing in Primary: Gmail's tabs may be off for this account, so the whole inbox.
@@ -104,11 +109,11 @@ export function createMailAccount ({ store, encrypt = null, decrypt = null }) {
           if (!box.exists) return []
           uids = (await m.cmd(`FETCH ${lo}:${box.exists} (UID)`)).map((r) => Number(/UID (\d+)/i.exec(r[0])?.[1])).filter(Boolean)
         } else if (m.gmail) {
-          const terms = [sender && `{${sender.map((f) => `from:(${String(f).replace(/[(){}"]/g, '')})`).join(' ')}}`, ...words, unreadOnly && 'is:unread', 'newer_than:1y'].filter(Boolean).join(' ')
+          const terms = [sender && `{${sender.map((f) => `${sent ? 'to' : 'from'}:(${String(f).replace(/[(){}"]/g, '')})`).join(' ')}}`, ...words, unreadOnly && 'is:unread', 'newer_than:1y'].filter(Boolean).join(' ')
           uids = await find((f) => searchArg('X-GM-RAW', f(terms)))
         } else {
           uids = await find((f) => {
-            const parts = [unreadOnly && 'UNSEEN', ...(sender || []).slice(0, 1).map((s) => searchArg('FROM', f(s))), ...words.map((w) => searchArg('TEXT', f(w)))].filter(Boolean)
+            const parts = [unreadOnly && 'UNSEEN', ...(sender || []).slice(0, 1).map((s) => searchArg(sent ? 'TO' : 'FROM', f(s))), ...words.map((w) => searchArg('TEXT', f(w)))].filter(Boolean)
             if (!parts.length) return 'ALL'
             return parts.some(Array.isArray) ? parts.flatMap((p, i) => [i ? ' ' : '', ...(Array.isArray(p) ? p : [p])]).filter((p) => p !== '') : parts.join(' ')
           })
@@ -117,7 +122,7 @@ export function createMailAccount ({ store, encrypt = null, decrypt = null }) {
         const got = await m.fetch(pick, 65536)
         return got.map((g) => {
           const p = parseMessage(g.raw)
-          return { at: p.date || g.date, from: p.from.name || p.from.address, address: p.from.address, subject: p.subject, text: p.text, read: g.seen }
+          return { at: p.date || g.date, from: p.from.name || p.from.address, address: p.from.address, to: p.to?.name || p.to?.address || '', toAddress: p.to?.address || '', subject: p.subject, text: p.text, read: g.seen }
         }).sort((a, b) => b.at - a.at)
       })
     },

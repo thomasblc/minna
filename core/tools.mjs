@@ -55,8 +55,10 @@ export const TOOLS = {
   },
   read_emails: {
     effect: 'read',
-    def: fn('read_emails', "Read the user's latest emails from their mailbox: sender, subject and the start of the text. Optionally only from one person, only unread ones, or only those about something", {
+    def: fn('read_emails', "Read the user's latest emails: sender, subject and the start of the text. Optionally only from one person, only unread ones, or only those about something. With sent true, the emails the user sent (what did I send, did my email or invite go out)", {
       from: { type: 'string', description: 'Name or email address of the sender, optional' },
+      sent: { type: 'boolean', description: 'The emails the user sent, not received' },
+      to: { type: 'string', description: 'With sent: name or email address of the recipient, optional' },
       about: { type: 'string', description: 'A word or topic the email is about, optional' },
       unread_only: { type: 'boolean', description: 'Only emails not read yet' }
     })
@@ -229,7 +231,7 @@ const COMPACT = {
   look_at_photo: ['Read and describe the photo the user just added', { question: 'Optional' }],
   look_at_screen: ['Read what is on the screen now (this page, window, summarise this)', { question: 'Optional' }],
   read_messages: ["The user's latest messages (SMS, WhatsApp), optionally from one person or unread", { contact: 'Optional', unread_only: '' }],
-  read_emails: ["The user's latest emails, optionally from one sender, unread, or about a topic", { from: 'Optional', about: 'Optional', unread_only: '' }],
+  read_emails: ["The user's latest emails, optionally from one sender, unread, or about a topic; sent true for the emails the user sent", { from: 'Optional', about: 'Optional', unread_only: '', sent: 'Emails the user sent', to: 'With sent: the recipient' }],
   send_email: ['Write and send an email when the user asks to email someone. The user confirms', { to: 'Name or email address', about: "What it says, in the user's words", subject: 'Only if given' }],
   ask_friend_availability: ["Ask a friend's own Jarvis whether the friend is free at a time", { friend: 'As said', when: 'As said' }],
   friend_free_slots: ["Ask a friend's own Jarvis when the friend is free on a day (free hours only)", { friend: 'As said', when: 'The day as said' }],
@@ -252,6 +254,9 @@ function compactDef (n) {
   const g = { ...f, description: c[0], parameters: { ...f.parameters, properties: props } }
   return d.function ? { ...d, function: g } : g
 }
+// The Sent mailbox only when the user's own words are about sending ("what did I send", "did it go
+// out", "my sent emails"): a small model filled sent/to for "read my last email from Paul".
+export const asksSent = (heard) => /\b(sent|send|did i (?:email|write|mail)|go(?:ne)? out|went out|outbox)\b/i.test(String(heard || ''))
 export const defsFor = (names, compact = false) => names.map((n) => (compact ? compactDef(n) : TOOLS[n].def))
 
 // Which tools a request needs is decided by a language model reading it (the writer, Qwen3.5),

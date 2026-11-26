@@ -1,6 +1,6 @@
 // One request, from the user's words to Jarvis's reply. BotPsy picks tools and writes calls; this
 // code runs them, applies the policy (read runs, act waits for "yes"), and caps the loop.
-import { shortlist, hinted, defsFor, tierOf, ROUTER, parseRoute } from './tools.mjs'
+import { shortlist, hinted, defsFor, tierOf, ROUTER, parseRoute, asksSent } from './tools.mjs'
 import { systemPrompt, spoken } from './prompt.mjs'
 import { langOf } from './lang.mjs'
 import { directCalls, directAction, friendBooking } from './intent.mjs'
@@ -530,6 +530,10 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
         calls.push({ name: c.name, args: c.arguments, tier, text: 'needs a choice', blocked: false, held: true, ms: 0 }); stepCalls.push({ name: c.name, stop: true })
         messages.push({ role: 'tool', content: `Several contacts match (${ambiguous.join(', ')}). Do not choose: ask the user which one.` })
         continue
+      }
+      // The Sent mailbox only when the user spoke of sending: otherwise "to" was meant as "from".
+      if (c.name === 'read_emails' && c.arguments && (c.arguments.sent || c.arguments.to) && !asksSent(text)) {
+        c.arguments = { ...c.arguments, from: c.arguments.from || c.arguments.to }; delete c.arguments.sent; delete c.arguments.to
       }
       emit({ t: 'toolStart', name: c.name, args: c.arguments, tier, slow: SLOW.has(c.name) })
       const r = await toolbox.run(c.name, c.arguments, ctx)
