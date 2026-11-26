@@ -204,7 +204,15 @@ const mailBox = {
     if (v && !getState('secure.thisDeviceOnly')) { await SecureStore.setItemAsync('mail.password', v, SECURE).catch(() => {}); setState('secure.thisDeviceOnly', true) }
     return v
   },
-  async read (query) { await startBare(); return (await bare.mailRead(this.conf, await this.password(), query)).mails },
+  // One retry: the first IMAP connection after launch can time out while the worker and TLS warm up
+  // (seen on the iPhone: 20 s, then an error the model had to work around).
+  async read (query) {
+    await startBare()
+    try { return (await bare.mailRead(this.conf, await this.password(), query)).mails } catch (e) {
+      log(`MAIL read failed once (${e?.name || 'Error'}), retrying`)
+      return (await bare.mailRead(this.conf, await this.password(), query)).mails
+    }
+  },
   async send (mail) { await startBare(); return bare.mailSend(this.conf, await this.password(), mail) },
   async connect (address, password) {
     await startBare()

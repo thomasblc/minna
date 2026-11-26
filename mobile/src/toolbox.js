@@ -758,7 +758,11 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
     async run (name, args = {}, ctx = {}) {
       const fn = tools[name]
       if (!fn) return { text: `The tool ${name} is not available on this phone.` }
-      try { return await fn(args || {}, ctx) } catch (e) { return { text: `${name} failed: ${e?.message || e}`, error: true } }
+      try { return await fn(args || {}, ctx) } catch (e) {
+        // The kind of failure in the log, its text only with debug content on (a server message can echo a query).
+        log(`TOOL ${name} failed: ${e?.name || 'Error'} ${hide(String(e?.message || e))}`)
+        return { text: `${name} failed: ${e?.message || e}`, error: true }
+      }
     }
   }
 }
