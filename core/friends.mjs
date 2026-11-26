@@ -120,7 +120,10 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   const MAX_UNVERIFIED = 4
   const STRANGER_BUF = 4096
   const FRIEND_BUF = 64e3
-  let unverified = 0
+  // Open connections from keys that were strangers when they connected; counted on the fly (a key that
+  // became a friend on another connection no longer counts), never with a running total that can drift.
+  const strangerConns = new Set()
+  const unverified = () => { let n = 0; for (const c of strangerConns) if (!known(c.pk)) n++; return n }
   let closedLogAt = -Infinity
   const logClosed = () => { if (now() - closedLogAt >= 10000) { closedLogAt = now(); onLog({ kind: 'p2p', what: 'A connection without a valid invite was closed' }) } }
   const closeInvite = (secret, { used = false } = {}) => {
@@ -137,7 +140,18 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   const known = (pkHex) => friends.some((f) => f.publicKey === pkHex)
   // Strangers are refused before any data is exchanged; while an invite is open, the newcomer may
   // connect once to prove it holds the invite's secret.
-  const swarm = new Hyperswarm({ keyPair, firewall: (remote) => { const k = hex(remote); return blocked.has(k) || (!known(k) && (openInvites() === 0 || unverified >= MAX_UNVERIFIED)) } })
+  const swarm = new Hyperswarm({
+    keyPair,
+    firewall: (remote) => {
+      const k = hex(remote)
+      if (blocked.has(k) || known(k)) return blocked.has(k)
+      if (openInvites() === 0) return true
+      // Too many strangers right now: refused, but not banned for the session (Hyperswarm bans a key
+      // our firewall refuses), or four silent strangers could lock the real friend out.
+      if (unverified() >= MAX_UNVERIFIED) { Promise.resolve().then(() => swarm.peers?.get?.(k)?.ban?.(false)).catch(() => {}); return true }
+      return false
+    }
+  })
 
   swarm.on('connection', (conn, info) => {
     const pk = hex(conn.remotePublicKey)
@@ -145,9 +159,9 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     let dead = false
     const send = (msg) => conn.write(JSON.stringify(msg) + '\n')
     const stranger = !known(pk)
-    let counted = stranger
-    if (counted) unverified++
-    const settle = () => { if (counted) { counted = false; unverified-- } }
+    const entry = { pk }
+    if (stranger) strangerConns.add(entry)
+    const settle = () => { strangerConns.delete(entry) }
     const kill = () => { if (dead) return; dead = true; settle(); try { conn.destroy?.() } catch {} }
     conn.on('data', (d) => {
       if (dead) return

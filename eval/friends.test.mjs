@@ -255,3 +255,26 @@ test('a friend added by a code is "not met yet" until their Jarvis says hello', 
   connect(b.swarm(), a.f.publicKey, { type: 'hello', name: 'A', publicKey: a.f.publicKey, proofs: [] })
   assert.equal(b.f.list()[0].met, true)
 })
+test('strangers are counted on the fly: one that became a friend on another connection stops counting', async () => {
+  const a = jarvis('A')
+  const code = await a.f.invite('Bob')
+  const b = hcrypto.keyPair(); const bpk = b.publicKey.toString('hex')
+  connect(a.swarm(), bpk, null) // a second connection from B, silent
+  for (let i = 0; i < 2; i++) connect(a.swarm(), hcrypto.keyPair().publicKey.toString('hex'), null)
+  connect(a.swarm(), bpk, { type: 'hello', name: 'B', publicKey: bpk, proofs: [proof(secretOf(code), bpk)] })
+  // B is a friend now: 2 strangers left, so a 3rd and 4th may still try.
+  await a.f.invite('Ann')
+  assert.equal(a.swarm().firewall(hcrypto.keyPair().publicKey), false)
+})
+test('a stranger refused only because of the cap is not left banned', async () => {
+  const a = jarvis('A')
+  await a.f.invite('Bob')
+  for (let i = 0; i < 4; i++) connect(a.swarm(), hcrypto.keyPair().publicKey.toString('hex'), null)
+  const k = hcrypto.keyPair().publicKey
+  const peer = { banned: false, ban (v) { this.banned = !!v } }
+  a.swarm().peers = new Map([[k.toString('hex'), peer]])
+  assert.equal(a.swarm().firewall(k), true)
+  peer.banned = true // what Hyperswarm does right after a refusal
+  await new Promise((r) => setImmediate(r))
+  assert.equal(peer.banned, false)
+})
