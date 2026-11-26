@@ -99,12 +99,16 @@ function bestText (buf, depth = 0) {
   return { plain: '', html: '' }
 }
 
-/** "Name <a@b.c>" -> { name, address } */
+/**
+ * "Name <a@b.c>" -> { name, address }. The address is the last <...> of the header as sent, read
+ * before decoding: a display name cannot carry one ('"Boss <boss@co.com>" <a@evil.co>' is a@evil.co,
+ * and so is the same name sent encoded).
+ */
 export function parseAddress (value) {
-  const v = decodeWords(value || '').trim()
-  const m = /^(.*?)<([^>]+)>/.exec(v)
-  if (m) return { name: m[1].trim().replace(/^"|"$/g, ''), address: m[2].trim() }
-  return { name: '', address: v.replace(/^"|"$/g, '') }
+  const raw = String(value || '').trim()
+  const m = /<([^<>]+)>\s*$/.exec(raw)
+  if (m) return { name: decodeWords(raw.slice(0, m.index)).trim().replace(/^"|"$/g, '').trim(), address: m[1].trim() }
+  return { name: '', address: decodeWords(raw).replace(/^"|"$/g, '') }
 }
 
 /** A whole message (Buffer) -> { from, to, subject, date, messageId, text } */

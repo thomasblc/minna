@@ -216,3 +216,13 @@ test('a sender the address book knows is said by the contact\'s name', async () 
   const m = { from: 'Paul from Acme', address: 'paul@acme.com', contact: 'Paul Weber', subject: 'Quote', at: new Date(), read: false }
   assert.equal(sayInbox([m], { unread: true, when: () => 'today 09:05' }), 'One unread email. The newest: Paul Weber, "Quote" today at 09:05.')
 })
+
+test('the sender address is the one sent, never one written inside the display name', async () => {
+  const { parseAddress } = await import('../core/mail/mime.mjs')
+  assert.deepEqual(parseAddress('"Boss <boss@company.com>" <a@evil.co>'), { name: 'Boss <boss@company.com>', address: 'a@evil.co' })
+  const enc = `=?UTF-8?B?${Buffer.from('Boss <boss@company.com>').toString('base64')}?= <a@evil.co>`
+  assert.equal(parseAddress(enc).address, 'a@evil.co')
+  assert.deepEqual(parseAddress('Paul Weber <paul@x.co>'), { name: 'Paul Weber', address: 'paul@x.co' })
+  assert.deepEqual(parseAddress('=?UTF-8?Q?Ren=C3=A9e?= <r@x.co>'), { name: 'Renée', address: 'r@x.co' })
+  assert.deepEqual(parseAddress('paul@x.co'), { name: '', address: 'paul@x.co' })
+})
