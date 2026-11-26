@@ -3,7 +3,7 @@
 Jarvis is a prototype: a local assistant on the Mac, Android and iPhone that reads and
 acts on personal data (contacts, calendar, messages, mail, screen, photos, a testnet wallet). This
 file is the threat model, the data flows and the permission table. It describes the code after
-security phase 0 (branch `jarvis-android` at 3bf41c45c, 2026-11-26).
+security phase 0 and the phone security sprint (2026-11-26).
 
 ## Reporting
 
@@ -18,7 +18,8 @@ paste a secret, a recovery phrase or a log with personal content into a report.
 | Actions taken for the user | sends (SMS, WhatsApp, mail), calendar writes, contact saves, payments | a wrong action cannot be taken back |
 | Wallet recovery phrase | Android: Keystore-wrapped vault opened by biometrics | controls funds (testnet only today) |
 | Mail password | Mac: Electron safeStorage. Phone: SecureStore, `WHEN_UNLOCKED_THIS_DEVICE_ONLY` | access to the user's mailbox |
-| P2P identity key | Mac: `out/` JSON, mode 0600. Phone: worker folder JSON | lets someone speak as this device to friends |
+| P2P identity key | Mac: `out/` JSON, mode 0600. Android: Keystore (AES-GCM). iPhone: worker folder JSON | lets someone speak as this device to friends |
+| Android release signing key | `~/.config/jarvis-signing` on the build Mac, mode 600 | lets someone ship an update that replaces Jarvis |
 | Model files | `~/.qvac/models`, phone app storage | a malicious GGUF targets the parser |
 
 ## Who we defend against
@@ -42,6 +43,17 @@ edit the source folder, see "Known gaps"), and mainnet funds (not supported).
 returns a pending action. Nothing runs until the user confirms (button, or a spoken or typed yes).
 Tested by `eval/tool-effects.test.mjs`.
 
+**A yes runs exactly what the card showed.** `core/seal.mjs` keeps a frozen copy of each pending
+action and its canonical text (every field, keys sorted). A yes runs an action only if its id is one
+the app showed and its text is unchanged. A changed recipient, amount, text or time is a new action
+and needs a new yes. Clear chat during a turn cannot leave a hidden card behind.
+
+**Plain requests routed by code.** `core/intent.mjs` answers common English look-ups (weather,
+contact, route, calendar) and plain calendar entries without the model. Anything it cannot say as it
+is (0 or 2 contacts, no address, an unknown town, orders in a card) goes to the model. On 210 English
+eval and holdout requests: 58 routed, 0 wrong (`eval/intent.test.mjs`). Calendar entries still end on
+a card.
+
 **Content is data.** Reading messages, mail, web pages, the screen, a photo or a contact card
 marks the turn untrusted. Text that gives Jarvis orders gets a fixed refusal. Recipients must be
 named by the user or found by a contact search for a name the user said. Measured by 20
@@ -62,15 +74,21 @@ blocked, new windows denied, media and location granted only to our own origin.
 **Logs without content.** By default logs keep the event type, tool names, timings and errors. No
 user text, replies, contacts, message bodies or wallet data. Mac: `JARVIS_LOG_CONTENT=1` turns
 content on for debugging. Phone: `--debug-log=on`, which expires after 24 hours and clears the log
-when it ends. "Clear chat" on the Mac empties `out/audit.jsonl` and `jarvis.log`. iOS keeps its log
-in `Library/Caches`, excluded from backup. Tested by `eval/server-logs.test.mjs`.
+when it ends. "Clear chat" on the Mac empties `out/audit.jsonl` and `jarvis.log`. On the phone it
+clears the chat, the history, a waiting card and `jarvis.log`. iOS keeps its log in `Library/Caches`,
+excluded from backup. Tested by `eval/server-logs.test.mjs`.
+
+**Prompt cache on disk.** The phone keeps the primed system prompt in `.qvac/kv-cache` so a launch
+does not read it again. It holds the rules, the tool definitions, the day, the user's mail address
+and friends' names, never a conversation. Caches of earlier turns are deleted at the next launch.
 
 **Pinned models.** `core/model-manifest.mjs` lists every file Jarvis may load with a commit-pinned
 Hugging Face URL, its size and its SHA-256. The file is checked before every load, on the Mac and on
 the phone. A wrong hash is refused. A file that cannot be hashed is refused, never deleted.
 All files are GGUF (no pickle).
 
-**P2P.** Ed25519 identity per device. Connections from keys that are not friends are refused. Two
+**P2P.** Ed25519 identity per device. On Android it lives in the Keystore: a read error turns friend
+features off instead of making a new identity, and Settings > Reset key comes after a warning. Connections from keys that are not friends are refused. Two
 message types only (`free_busy`, `note`). Free text that answers "when" passes a word allowlist, so a
 code read from an SMS cannot leave.
 
@@ -80,7 +98,9 @@ authentication required, opened by BiometricPrompt with a CryptoObject. Test sen
 an approved fee is refused. The model proposes, the user confirms with a biometric.
 
 **Supply chain.** Beta wallet packages pinned to exact versions. gitleaks 8.30.1 over the git history
-of this repository: 0 findings (2026-11-26). Android backups off (`allowBackup: false`).
+of this repository: 0 findings (2026-11-26). Android backups off (`allowBackup: false`). Android
+release builds are signed with Jarvis's own key and fail without `JARVIS_SIGNING`, because the
+template debug key is public.
 
 ## Data flows
 
@@ -137,10 +157,13 @@ Planned in phase 1 or 2:
   stays in React state after creation. Fix: keep it in native code or the worker, send a sign
   request. Required before any mainnet use.
 - **iOS wallet vault** is not built (no Keychain code).
-- **Secrets at rest.** The P2P key is plain JSON (mode 0600 on the Mac). iOS app state is in
-  UserDefaults. Fix: Keychain or Keystore, file protection classes, Mac data out of the source folder.
-- **Confirmation binding.** A yes is not yet bound to a hash of the exact arguments shown.
-- **Phone "Clear chat"** does not exist yet (adding it changes the UI).
+- **Secrets at rest.** The P2P key is plain JSON on the Mac (mode 0600) and on the iPhone (Keychain
+  version in progress on iOS). iOS app state is in UserDefaults. The migration from the
+  old Android `identity.json` was reviewed but not yet run on a device. Fix: Keychain, file
+  protection classes, Mac data out of the source folder.
+- **Prompt caches in Documents on iOS.** `.qvac/kv-cache` sits under Documents, which iOS backs up.
+  The kept prompt holds the mail address and friends' names, and a turn's cache holds that turn
+  until the next launch. Fix: exclude the folder from backup, or move it to Caches.
 - **Model swap between check and load** by a same-user attacker. Accepted for the prototype.
 - **Play policy.** SMS permissions and the Accessibility send need a decision per distribution channel.
 - **P2P.** No invite expiry, no remove friend, no size or rate limits.
