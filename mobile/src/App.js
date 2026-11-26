@@ -443,7 +443,7 @@ export default function App () {
     // A friend's Jarvis asks for this user's email: a card, Share or Don't share; nothing leaves without
     // the tap, and the card expires with the request (2 minutes).
     // A tool waiting on a friend (the email they may share) says so in the chat.
-    ctx.current.onStatus = (text) => add({ k: 'note', text: String(text).slice(0, 120) })
+    ctx.current.onStatus = (text) => add({ k: 'note', status: true, text: String(text).slice(0, 120) })
     friendsBox.onContactRequest = (reqs) => {
       for (const r of reqs) {
         const email = myEmail()
@@ -740,6 +740,8 @@ export default function App () {
     const ms = Date.now() - t0
     if (ctx.current.cache?.lastTurn) { sdk.deleteCache({ kvCacheKey: ctx.current.cache.lastTurn }).catch(() => {}); ctx.current.cache.lastTurn = null }
     // The card shows a sealed copy (core/seal.mjs): a yes runs exactly what it shows, or nothing.
+    // A status line ("Waiting for Alex to share an email") is only for while the turn runs.
+    setItems((xs) => (xs.some((x) => x.status) ? xs.filter((x) => !x.status) : xs))
     // Cleared while it ran: nothing is shown, so nothing may wait for a yes.
     if (generation !== cleared.current && r.pending) r = { ...r, pending: null, reply: '' }
     if (r.pending) { const s = seal(r.pending); shown.current.set(s.action.sealId, s.text); r = { ...r, pending: s.action } }
