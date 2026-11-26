@@ -3,6 +3,19 @@
 // `when(date)` is the toolbox's own ("today 09:12", "on Monday 14:05").
 
 const clean = (t, n) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, n)
+// What an email says is said in Jarvis's voice: never an address, a link or a wallet address (they
+// could ground a send in the next turn), and a sender's name that looks like Jarvis is not used.
+export const speakable = (t, n) => clean(String(t || '')
+  .replace(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g, 'an address')
+  .replace(/\b(?:https?:\/\/|www\.)\S+/gi, 'a link')
+  .replace(/\b0x[0-9a-f]{6,}\b|\b[13][a-km-zA-HJ-NP-Z1-9]{25,34}\b|\bbc1[a-z0-9]{20,}\b/gi, 'an address')
+  .replace(/[<>{}[\]\\|`"]/g, ' '), n)
+export const speakableName = (name, address) => {
+  const n = clean(String(name || '').replace(/[^\p{L}\p{N} .'&-]/gu, ' '), 40).split(' ').slice(0, 4).join(' ')
+  if (n && !/\b(jarvis|assistant|system)\b/i.test(n) && !/@/.test(String(name))) return n
+  const domain = /@([\w.-]+)$/.exec(String(address || ''))?.[1]
+  return domain ? `someone at ${speakable(domain, 40).replace(/^an address$/, 'an unknown address')}` : 'someone'
+}
 const at = (when, d) => when(d).replace(/ (\d{2}:\d{2})$/, ' at $1')
 
 /**
@@ -11,13 +24,15 @@ const at = (when, d) => when(d).replace(/ (\d{2}:\d{2})$/, ' at $1')
  */
 export function sayInbox (list, { who = '', about = null, unread = false, limit = 5, when }) {
   if (!list.length) return `No ${unread ? 'unread ' : ''}emails${who}${about ? ` about ${about}` : ''}.`
-  const one = (m) => `"${clean(m.subject, 80) || 'no subject'}" ${at(when, m.at)}`
+  const one = (m) => `"${speakable(m.subject, 80) || 'no subject'}" ${at(when, m.at)}`
+  const from = (m) => speakableName(m.from, m.address)
   const [top] = list
-  if (who) return `${clean(top.from, 40)} ${list.length > 1 ? 'last sent you' : 'sent you'} ${one(top)}.`
+  // A sender asked about by name is the contact's own name (`who`), not what the email calls itself.
+  if (who) return `${speakableName(who.replace(/^ from /, ''), top.address)} ${list.length > 1 ? 'last sent you' : 'sent you'} ${one(top)}.`
   if (unread) {
     const n = list.length >= limit ? `${limit} or more unread emails` : list.length === 1 ? 'One unread email' : `${list.length} unread emails`
-    return `${n}. The newest: ${clean(top.from, 40)}, ${one(top)}.`
+    return `${n}. The newest: ${from(top)}, ${one(top)}.`
   }
-  if (about) return `Emails about ${clean(about, 40)}: ${list.slice(0, 3).map((m) => `${clean(m.from, 40)}, ${one(m)}`).join('; ')}.`
-  return `Your latest emails: ${list.slice(0, 3).map((m) => `${clean(m.from, 40)}, ${one(m)}`).join('; ')}.`
+  if (about) return `Emails about ${speakable(about, 40)}: ${list.slice(0, 3).map((m) => `${from(m)}, ${one(m)}`).join('; ')}.`
+  return `Your latest emails: ${list.slice(0, 3).map((m) => `${from(m)}, ${one(m)}`).join('; ')}.`
 }

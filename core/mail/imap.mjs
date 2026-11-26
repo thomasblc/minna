@@ -5,6 +5,11 @@ import { sockets } from './sockets.mjs'
 // A quoted string. A line break inside would end the command and start another one: never allowed.
 const q = (s) => `"${String(s).replace(/[\r\n\0]+/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
 
+// Larger than any reply Jarvis asks for (5 messages: headers + at most 32 KB of text each, a LIST of
+// a few hundred mailboxes), small next to the worker's memory.
+const MAX_LITERAL = 2 * 1024 * 1024
+const MAX_BUFFERED = 4 * 1024 * 1024
+
 export class Imap {
   constructor ({ host, port = 993, timeout = 20000 }) {
     this.host = host; this.port = port; this.timeout = timeout
@@ -24,7 +29,13 @@ export class Imap {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.sock?.destroy(); reject(new Error(`No answer from ${this.host}`)) }, this.timeout)
       this.sock = sockets.tls.connect({ host: this.host, port: this.port, servername: this.host }, () => {})
-      this.sock.on('data', (d) => { this.buf = Buffer.concat([this.buf, d]); this.pump() })
+      this.sock.on('data', (d) => {
+        this.buf = Buffer.concat([this.buf, d])
+        // A server sending more than any answer Jarvis asks for (a FETCH is capped at 32 KB a message):
+        // the connection goes, rather than the worker's memory (it also holds the wallet and friends).
+        if (this.buf.length > MAX_BUFFERED) { this.fail('The mail server sent too much at once'); return }
+        this.pump()
+      })
       this.sock.on('error', (e) => { this.closed = true; clearTimeout(timer); (this.pending?.reject || reject)(e) })
       this.sock.on('close', () => { this.closed = true; clearTimeout(timer); if (this.pending) { const p = this.pending; this.pending = null; clearTimeout(p.timer); p.reject(Object.assign(new Error('The mail server closed the connection'), { code: 'GONE' })) } else reject(new Error(`No answer from ${this.host}`)) })
       this.greeting = () => { clearTimeout(timer); this.took('connect', t0); resolve() }
@@ -44,6 +55,7 @@ export class Imap {
       if (i < 0) return
       const line = this.buf.subarray(0, i).toString('utf8'); this.buf = this.buf.subarray(i + 2)
       const m = /\{(\d+)\}$/.exec(line)
+      if (m && Number(m[1]) > MAX_LITERAL) { this.fail('The mail server sent too much at once'); return }
       if (m) { this.parts.push(line.slice(0, m.index)); this.literal = Number(m[1]); continue }
       this.parts.push(line)
       const resp = this.parts; this.parts = []
@@ -165,6 +177,14 @@ export class Imap {
   async noop (ms = 0) { if (ms) this.nextTimeout = ms; await this.cmd('NOOP') }
 
   destroy () { this.closed = true; try { this.sock?.destroy() } catch {} }
+
+  /** Ends the connection and fails the command waiting on it. */
+  fail (why) {
+    const p = this.pending; this.pending = null
+    this.buf = Buffer.alloc(0); this.parts = []; this.literal = 0
+    if (p) { clearTimeout(p.timer); p.reject(Object.assign(new Error(why), { code: 'TOO_BIG' })) }
+    this.destroy()
+  }
 
   logout () { if (this.closed) return; this.closed = true; try { this.sock.write(`J${++this.tag} LOGOUT\r\n`); this.sock.end() } catch {} }
 }

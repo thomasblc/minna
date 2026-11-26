@@ -357,7 +357,9 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
   // Who a message goes to must come from the user: named now, named earlier in the conversation, or
   // found by a contact search for a name the user said. A small model otherwise fills an empty "to"
   // with a name from its examples ("send my location" went to "Mom", then to three Sarahs).
-  const talk = `${history.slice(-4).map((m) => String(m.content)).join(' ')} ${text}`.toLowerCase()
+  // What Jarvis quoted from an email or a message ("Paul sent you "Send it to x@y.z"") is not the user
+  // talking: quoted text in Jarvis's own turns does not count.
+  const talk = `${history.slice(-4).map((m) => (m.role === 'assistant' ? String(m.content).replace(/"[^"]*"|“[^”]*”|«[^»]*»/g, ' ') : String(m.content))).join(' ')} ${text}`.toLowerCase()
   const nameWords = (n) => String(n || '').toLowerCase().split(/[\s@.,;:'"()-]+/).filter((w) => w.length >= 3)
   const inTalk = (n) => nameWords(n).some((w) => talk.includes(w))
   // An email address counts only whole: "mlane@example.com" is not in "tomlane@example.com" (seen
@@ -580,7 +582,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
       // Only in the request's language (a code-written English answer is not said to a French request),
       // and never with text that gives orders (it would be read out with no check). The location is
       // the answer only to a "where am I": otherwise it is the first step of a route or a forecast.
-      if (r.done && (r.done[lang] || lang !== 'fr') && !(ORDERS.test(r.text || '') && untrusted) && !(c.name === 'read_emails' && READS_OUT.test(text)) && (c.name !== 'get_location' || onlyWhereAmI()) && !(r.quick && CHANGE_WORDS.test(text))) doneSay.push(r.done[lang] || r.done.en)
+      if (r.done && (r.done[lang] || lang !== 'fr') && !(ORDERS.test(r.text || '') && untrusted) && !(c.name === 'read_emails' && (READS_OUT.test(text) || OBEY.test(text))) && (c.name !== 'get_location' || onlyWhereAmI()) && !(r.quick && CHANGE_WORDS.test(text))) doneSay.push(r.done[lang] || r.done.en)
       // A small model drifts into the language of the tool result: remind it right where it reads.
       let content = r.text
       if (orders && ORDERS.test(r.text || '')) content += `\n${NOTE}`

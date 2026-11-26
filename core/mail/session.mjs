@@ -22,11 +22,13 @@ function entryFor (opts) {
   let e = pool.get(key)
   // Another password for the same account (a new app password): the old connection goes.
   if (e && e.pass !== opts.pass) { drop(e); e = null }
-  if (!e) { e = { key, pass: opts.pass, c: null, last: 0, used: 0, queue: Promise.resolve(), timer: null, sent: undefined, opening: null }; pool.set(key, e) }
+  if (!e) { e = { key, pass: opts.pass, c: null, last: 0, used: 0, queue: Promise.resolve(), timer: null, sent: undefined, dead: false }; pool.set(key, e) }
   return e
 }
 
 function drop (e) {
+  // Dead for good: a request already queued or connecting on it fails, and nothing re-arms it.
+  e.dead = true
   clearTimeout(e.timer); e.timer = null
   try { e.c?.logout() } catch {}
   e.c = null
@@ -35,6 +37,7 @@ function drop (e) {
 
 function arm (e) {
   clearTimeout(e.timer)
+  if (e.dead) return
   e.timer = setTimeout(() => {
     e.queue = e.queue.then(async () => {
       if (!e.c || e.c.closed || Date.now() - e.used > KEEP_FOR) { drop(e); return }
@@ -60,9 +63,11 @@ const gone = (err) => err?.code === 'GONE' || /ECONNRESET|EPIPE|ETIMEDOUT|socket
  */
 export function withSession (opts, fn, timing = null) {
   const e = entryFor(opts)
+  const gate = async (c) => { if (e.dead) { c?.destroy(); throw new Error('Email was disconnected') } return c }
   const run = async () => {
+    await gate(null)
     let reused = !!(e.c && !e.c.closed)
-    if (!reused) { e.c = null; e.c = await connect(opts, timing) } else {
+    if (!reused) { e.c = null; e.c = await gate(await connect(opts, timing)) } else {
       e.c.timing = timing
       if (Date.now() - e.last > IDLE_CHECK) e.c.nextTimeout = FIRST_WAIT
     }
@@ -75,10 +80,10 @@ export function withSession (opts, fn, timing = null) {
       try { e.c.destroy() } catch {}
       e.c = null; reused = false
       if (timing) timing.reused = false
-      e.c = await connect(opts, timing)
+      e.c = await gate(await connect(opts, timing))
       return await fn(e.c, e)
     } finally {
-      if (e.c) { e.c.timing = null; e.last = e.used = Date.now(); arm(e) }
+      if (e.dead) { try { e.c?.logout() } catch {} e.c = null } else if (e.c) { e.c.timing = null; e.last = e.used = Date.now(); arm(e) }
     }
   }
   const p = e.queue.then(run, run)

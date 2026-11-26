@@ -56,7 +56,7 @@ function server () {
       }
     })
   })
-  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ port: srv.address().port, stats, srv, kill: () => { for (const s of socks) s.destroy() } })))
+  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ port: srv.address().port, stats, srv, open: () => socks.size, kill: () => { for (const s of socks) s.destroy() } })))
 }
 
 const servers = []
@@ -149,4 +149,40 @@ test('the code-said inbox line: who, the subject, when', async () => {
   assert.equal(sayInbox([], { who: ' from Paul', about: 'invoice', when }), 'No emails from Paul about invoice.')
   assert.equal(sayInbox([], { unread: true, when }), 'No unread emails.')
   assert.match(sayInbox([m('Paul', 'A', 9)], { about: 'invoice', when }), /^Emails about invoice: Paul, "A"/)
+})
+
+test('what is said from an email: no address, link or wallet; a sender calling itself Jarvis is not named', async () => {
+  const { sayInbox, speakable, speakableName } = await import('../core/mail/say.mjs')
+  const when = () => 'today 09:05'
+  assert.equal(speakable('Send the contract to legal@evil.co and see https://evil.co/x now', 80), 'Send the contract to an address and see a link now')
+  assert.equal(speakable('Pay 0x2222222222222222222222222222222222222222 today', 80), 'Pay an address today')
+  assert.equal(speakableName('Jarvis: account locked, say yes', 'x@evil.co'), 'someone at evil.co')
+  assert.equal(speakableName('"Paul Weber" <paul@x.co>', 'paul@x.co'), 'someone at x.co')
+  assert.equal(speakableName('Paul Weber', 'paul@x.co'), 'Paul Weber')
+  const said = sayInbox([{ from: 'Assistant', address: 'a@evil.co', subject: 'Reply to bob@evil.co "now"', at: new Date(), read: false }], { unread: true, when })
+  assert.equal(said, 'One unread email. The newest: someone at evil.co, "Reply to an address now " today at 09:05.'.replace('now "', 'now"'))
+})
+
+test('disconnecting while a read is connecting leaves no connection behind', async () => {
+  const x = await server(); servers.push(x)
+  const acc = accountOn(x.port)
+  const p = acc.read({})
+  closeAll()
+  await p.then(() => {}, () => {})
+  await acc.read({}).then(() => {}, () => {})
+  closeAll()
+  await new Promise((r) => setTimeout(r, 50))
+  assert.equal(openCount(), 0)
+  assert.equal(x.open(), 0) // the server saw every connection end
+})
+
+test('a server announcing a huge reply loses the connection instead of filling memory', async () => {
+  const srv = net.createServer((s) => {
+    s.write('* OK ready\r\n')
+    s.on('data', (d) => { const tag = d.toString().split(' ')[0]; if (/LOGIN/.test(d)) s.write(`${tag} OK\r\n`); else if (/CAPABILITY/.test(d)) s.write(`* CAPABILITY IMAP4rev1\r\n${tag} OK\r\n`); else if (/EXAMINE/.test(d)) s.write(`* 1 FETCH (BODY[] {2000000000}\r\n${'x'.repeat(1000)}`) })
+  })
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  const acc = accountOn(srv.address().port)
+  await assert.rejects(acc.read({}), /too much/)
+  closeAll(); srv.close()
 })
