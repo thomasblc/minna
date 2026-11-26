@@ -63,3 +63,15 @@ test('the friend and day of a conversation: weekday kept, "next friday" kept, no
   assert.equal(ctx.lastDay, null)
   assert.equal(ctx.lastFriend, 'Alex')
 })
+test('a sent-mail look-up is said by code even though "send" is an action word; not when more is asked', async () => {
+  const toolbox = { async run (name) { return name === 'read_emails' ? { text: 'Emails the user sent: you sent to Alex', done: { en: 'You sent Alex "Invitation" today at 16:05.' }, quick: true } : { text: 'x', error: true } } }
+  let calls = 0
+  const sdk = { completion: () => { calls++; return { requestId: 'r', events: (async function * () {})(), final: Promise.resolve({ toolCalls: calls === 1 ? [{ name: 'read_emails', arguments: { sent: true, to: 'Alex' } }] : [], contentText: 'model answer', raw: { fullText: '' }, stats: {} }) } } }
+  const ctx = { tools: ['read_emails'], compactTools: true, promptDay: true }
+  const r = await runTurn({ sdk, modelId: 'x', toolbox, text: 'What did I send to Alex?', ctx })
+  assert.equal(r.reply, 'You sent Alex "Invitation" today at 16:05.')
+  assert.equal(calls, 1) // no second model step
+  calls = 0
+  const r2 = await runTurn({ sdk, modelId: 'x', toolbox, text: 'What did I send to Alex and reply to him', ctx })
+  assert.notEqual(r2.reply, 'You sent Alex "Invitation" today at 16:05.')
+})

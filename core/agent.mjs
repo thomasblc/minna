@@ -585,7 +585,10 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
     }
     // The position read next to the forecast ("weather here") is a helper, not a request of its own.
     const answering = stepCalls.filter((x) => !(x.name === 'get_location' && !onlyWhereAmI() && stepCalls.length > 1))
-    if (answering.length && doneSay.length === answering.length && !ACT_WORDS.test(text)) {
+    // "What did I send to Alex?" has an action word (send) but asks about the past: a Sent look-up alone
+    // is said by code too, unless the request also asks for something to be done.
+    const sentLookup = asksSent(text) && answering.every((x) => x.name === 'read_emails') && !/\b(and|then|also|reply|forward|tell|text|email him|email her)\b/i.test(text)
+    if (answering.length && doneSay.length === answering.length && (!ACT_WORDS.test(text) || sentLookup)) {
       return { reply: doneSay.join(' '), calls, toolsShown: names, ms: performance.now() - t0, steps: step + 1, tokens }
     }
     // A plain look-up that worked, and nothing to do after it: the writer answers now. A second
