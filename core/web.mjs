@@ -6,6 +6,7 @@ const timeoutSignal = (ms) => {
   if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) return AbortSignal.timeout(ms)
   const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal
 }
+/** @returns {Promise<any>} */
 async function getJson (url, opts = {}) {
   const r = await fetch(url, { headers: { 'user-agent': UA, accept: 'application/json', ...(opts.headers || {}) }, signal: timeoutSignal(opts.timeout || 8000) })
   if (!r.ok) throw new Error(`${new URL(url).host} answered ${r.status}`)

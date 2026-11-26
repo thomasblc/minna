@@ -74,10 +74,24 @@ const mem = { history: [], prevTools: [], pending: null, photo: null, location: 
 try { const l = JSON.parse(fs.readFileSync(LOCATION_FILE, 'utf8')); if (Number.isFinite(l.lat) && Number.isFinite(l.lon)) { mem.location = { lat: l.lat, lon: l.lon }; mem.locationAt = l.at || 0 } } catch {}
 const audit = []
 const AUDIT_FILE = path.join(OUT, 'audit.jsonl')
+// On disk, audit.jsonl keeps what happened (event, tool names, timings, errors), never what was
+// said, replies, names, message bodies or wallet data. JARVIS_LOG_CONTENT=1 (debug, off by default)
+// writes everything. The on-screen activity lives in memory only and still shows the words.
+// Same rule as the phone (mobile/src/logcontent.js).
+const LOG_CONTENT = process.env.JARVIS_LOG_CONTENT === '1'
+const DISK_KEYS = new Set(['at', 'kind', 'tool', 'tools', 'tier', 'ms', 'tokens', 'error', 'simulated'])
+const forDisk = (e) => LOG_CONTENT ? e : Object.fromEntries(Object.entries(e).filter(([k]) => DISK_KEYS.has(k)))
+// A file written before this rule (or in debug) loses its content at the next normal start.
+if (!LOG_CONTENT && fs.existsSync(AUDIT_FILE)) {
+  try {
+    const lines = fs.readFileSync(AUDIT_FILE, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.stringify(forDisk(JSON.parse(l))) } catch { return null } }).filter(Boolean)
+    fs.writeFileSync(AUDIT_FILE, lines.length ? lines.join('\n') + '\n' : '', { mode: 0o600 })
+  } catch {}
+}
 function log (entry) {
   const e = { at: new Date().toISOString(), ...entry }
   audit.push(e); if (audit.length > 200) audit.shift()
-  fs.appendFile(AUDIT_FILE, JSON.stringify(e) + '\n', () => {})
+  fs.appendFile(AUDIT_FILE, JSON.stringify(forDisk(e)) + '\n', { mode: 0o600 }, () => {})
 }
 
 // Friends' agents (peer to peer). This Jarvis answers a friend's typed questions by code: when you
@@ -356,11 +370,24 @@ async function readBody (req) {
   if (!b || typeof b !== 'object' || Array.isArray(b)) throw new UserError('Bad request')
   return b
 }
+// A POST must come from our own page: a browser always sends Origin on a POST, so a request without
+// one is a program on this Mac, not the window, and is refused.
 function sameOrigin (req) {
   const o = req.headers.origin
-  if (!o) return true
+  if (!o) return false
   try { return (req.phone ? PHONE_HOSTS : HOSTS).has(new URL(o).host) } catch { return false }
 }
+// Each launch makes a new token. Only the window Jarvis.app opens holds it (the URL in `ready`, then
+// an HttpOnly cookie), so another program on this Mac cannot drive Jarvis or read its state through
+// port 3112. Run headless, the server prints the URL with the token in the terminal. The cookie name
+// carries the port: cookies are not separated by port, and two servers can run side by side.
+const TOKEN = crypto.randomBytes(32).toString('base64url')
+const TOKEN_COOKIE = `t${PORT}`
+// Compared as SHA-256 digests: same length whatever was sent (a non-ASCII value has more bytes than
+// characters, and timingSafeEqual throws on different lengths), and still in constant time.
+const digest = (v) => crypto.createHash('sha256').update(String(v)).digest()
+const sameToken = (a) => typeof a === 'string' && crypto.timingSafeEqual(digest(a), digest(TOKEN))
+const cookieOf = (req, name) => new RegExp(`(?:^|;\\s*)${name}=([\\w-]+)`).exec(req.headers.cookie || '')?.[1]
 
 async function handle (req, res) {
   res.setHeader('X-Frame-Options', 'DENY')
@@ -370,6 +397,17 @@ async function handle (req, res) {
   const hosts = req.phone ? PHONE_HOSTS : HOSTS
   if (!hosts.has(String(req.headers.host || '').toLowerCase())) return send(res, 403, { error: 'host' })
   const url = new URL(req.url, `http://${req.headers.host}`)
+  if (!req.phone) {
+    // The phone has its own key at its own door (setPhone); this is the Mac window's.
+    const t = url.searchParams.get('t')
+    if (req.method === 'GET' && url.pathname === '/' && t !== null) {
+      if (!sameToken(t)) return send(res, 403, { error: 'token' })
+      res.writeHead(303, { 'set-cookie': `${TOKEN_COOKIE}=${TOKEN}; Path=/; HttpOnly; SameSite=Strict`, location: '/', 'cache-control': 'no-store' })
+      return res.end()
+    }
+    const guarded = req.method !== 'GET' || url.pathname.startsWith('/api/') || url.pathname.startsWith('/maps/')
+    if (guarded && !sameToken(cookieOf(req, TOKEN_COOKIE))) return send(res, 403, { error: 'token' })
+  }
   try {
     if (req.method === 'POST') {
       if (!sameOrigin(req)) return send(res, 403, { error: 'origin' })
@@ -409,7 +447,7 @@ async function handle (req, res) {
       }
       if (url.pathname === '/api/friends/invite' && !req.phone) return send(res, 200, { code: await friends.invite() })
       if (url.pathname === '/api/friends/accept' && !req.phone) return send(res, 200, { friend: await friends.accept(body.code) })
-      // Clear chat also clears the on-screen activity; audit.jsonl on disk keeps the full record.
+      // Clear chat also clears the on-screen activity and the logs on disk (audit.jsonl, jarvis.log).
       // "Allow location": ask the Mac's Location Services (macOS shows its prompt the first time).
       if (url.pathname === '/api/locate') {
         if (req.phone) return send(res, 403, { error: 'From the Mac only' })
@@ -435,7 +473,12 @@ async function handle (req, res) {
         try { const st = await mail.connect(body.address, body.password); log({ kind: 'settings', what: `email connected: ${st.address}` }); return send(res, 200, state(req)) } catch (e) { throw new UserError(e.code === 'AUTH' ? 'That app password was not accepted. Copy it again.' : e.message) }
       }
       if (url.pathname === '/api/mail/disconnect') { mail.disconnect(); log({ kind: 'settings', what: 'email disconnected' }); return send(res, 200, state(req)) }
-      if (url.pathname === '/api/forget') { mem.history = []; mem.prevTools = []; mem.pending = null; audit.length = 0; return send(res, 200, state(req)) }
+      if (url.pathname === '/api/forget') {
+        mem.history = []; mem.prevTools = []; mem.pending = null; audit.length = 0
+        try { fs.writeFileSync(AUDIT_FILE, '', { mode: 0o600 }) } catch {}
+        globalThis.__jarvisApp?.clearLog?.()
+        return send(res, 200, state(req))
+      }
       // Straight to the right pane of System Settings, pre-scrolled (as QVAC Dictate does). Own keys only.
       if ((url.pathname === '/api/open-settings' || url.pathname === '/api/relaunch') && req.phone) return send(res, 403, { error: 'From the Mac only' })
       if (url.pathname === '/api/open-settings') {
@@ -492,7 +535,7 @@ const LAN = lanAddresses()
 const PHONE_HOSTS = new Set([`localhost:${PHONE_PORT}`, `127.0.0.1:${PHONE_PORT}`, ...LAN.map((a) => `${a}:${PHONE_PORT}`)])
 const phoneUrl = LAN.length ? `https://${LAN[0]}:${PHONE_PORT}/?k=${KEY}` : null
 const cookieKey = (req) => /(?:^|;\s*)k=([\w-]+)/.exec(req.headers.cookie || '')?.[1]
-const sameKey = (a) => typeof a === 'string' && a.length === KEY.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(KEY))
+const sameKey = (a) => typeof a === 'string' && crypto.timingSafeEqual(digest(a), digest(KEY))
 let phoneServer = null
 let phoneQr = null
 async function setPhone (on) {
@@ -521,7 +564,10 @@ export const ready = new Promise((resolve, reject) => {
     pipeline.useWriter(settings.writer, { load: false }) // the chosen writer; warm() loads it
     if (!process.env.JARVIS_NO_WARM) pipeline.warm().then(() => console.log('  models ready')).catch((e) => console.error('  model load failed:', e.message))
     if (settings.phone) setPhone(true).catch(() => {})
-    resolve(`http://${HOST}:${PORT}`)
+    const open = `http://${HOST}:${PORT}/?t=${TOKEN}`
+    // Never into the app's log file: only a terminal run prints it.
+    if (!globalThis.__jarvisApp) console.log(`  open ${open}`)
+    resolve(open)
   })
 })
 export async function shutdown () { server.close(); phoneServer?.close(); await friends.destroy().catch(() => {}); await pipeline.unloadAll().catch(() => {}) }

@@ -1,9 +1,16 @@
 // Pairs two Jarvis running on this Mac (or the LAN), the way two people would with an invite code:
 // A makes the code, B accepts it, then both wait until they see each other online.
-//   node scripts/pair-local.mjs http://127.0.0.1:3112 http://127.0.0.1:3114
-const [A = 'http://127.0.0.1:3112', B = 'http://127.0.0.1:3114'] = process.argv.slice(2)
-const post = async (base, p, body = {}) => (await fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json()
-const state = async (base) => (await fetch(`${base}/api/state`)).json()
+//   node scripts/pair-local.mjs '<url A>' '<url B>'
+// Each URL is the "open http://127.0.0.1:PORT/?t=..." line its server printed: the API needs that
+// launch's token (as the window's cookie) and an Origin header.
+const [A, B] = process.argv.slice(2).map((u) => {
+  const url = new URL(u); const t = url.searchParams.get('t')
+  if (!t) { console.error('Pass the two "open http://...?t=..." URLs the servers printed.'); process.exit(2) }
+  return { base: url.origin, headers: { cookie: `t${url.port}=${t}`, origin: url.origin } }
+})
+if (!A || !B) { console.error('Pass the two "open http://...?t=..." URLs the servers printed.'); process.exit(2) }
+const post = async (s, p, body = {}) => (await fetch(s.base + p, { method: 'POST', headers: { ...s.headers, 'content-type': 'application/json' }, body: JSON.stringify(body) })).json()
+const state = async (s) => (await fetch(`${s.base}/api/state`, { headers: s.headers })).json()
 
 const { code } = await post(A, '/api/friends/invite')
 console.log(`invite from ${(await state(A)).me}: ${code.slice(0, 24)}...`)

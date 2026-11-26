@@ -13,6 +13,7 @@ import { Platform, PermissionsAndroid } from 'react-native'
 import { Paths, File } from 'expo-file-system'
 import { use, getStatus } from './features'
 import * as sdk from '@qvac/sdk'
+import { hide } from './logcontent'
 
 export const PHONE_TOOLS = ['get_weather', 'get_location', 'web_search', 'find_contact', 'upcoming_birthdays', 'send_message', 'get_directions', 'generate_image', 'look_at_photo', 'read_emails', 'send_email', 'ask_friend_availability']
 
@@ -655,7 +656,7 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       const said = fold(ctx?.heard || ctx?.said || '')
       const saidFrom = from && fold(from).split(/[^a-z0-9]+/).filter((w) => w.length >= 3).every((w) => said.includes(w))
       const myTown = from && pos && ctx.place && String(ctx.place).split(',').some((part) => fold(part).replace(/[0-9]/g, '').trim() === fold(from).trim())
-      if (from && (!saidFrom || myTown)) { log(`ROUTE from "${from}" ignored (${saidFrom ? 'the town the user is in' : 'not said'})`); from = null }
+      if (from && (!saidFrom || myTown)) { log(`ROUTE from ${hide(JSON.stringify(from))} ignored (${saidFrom ? 'the town the user is in' : 'not said'})`); from = null }
       const start = from ? addressOf(from)?.address || String(from) : null
       if (!from && !pos) return { text: 'Location access is off, so the route cannot start from where the user is. Ask the user where they start from, or to allow location for Jarvis.' }
       const mapPath = decodeURIComponent(Paths.cache.uri.replace(/^file:\/\//, '')) + `route-${Date.now()}.png`

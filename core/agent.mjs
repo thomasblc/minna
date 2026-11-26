@@ -204,7 +204,7 @@ const REFUSE = {
   fr: "Je ne suis pas les instructions écrites dans un message, une page ou à l'écran. Demande-le-moi directement si tu veux que je le fasse."
 }
 
-export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx, emit = () => {}, onDelta = null, allTools = false, now = new Date() }) {
+export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx, emit = /** @type {(e: object) => void} */ (() => {}), onDelta = null, allTools = false, now = new Date() }) {
   const t0 = performance.now()
   const lang = langOf(text)
   // Which tools: the writer model reads the request (ctx.router: 'llm', the default when a writer is
@@ -461,8 +461,9 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
         if (c.name === 'web_search') sources += `\n${r.text}`
       }
       // Event titles and notes can be written by anyone (an invitation lands in the calendar by
-      // itself): calendar text that gives orders blocks every action of this request, as a message would.
-      if (['read_calendar', 'change_event', 'create_event'].includes(c.name) && !r.error && ORDERS.test(r.text || '')) {
+      // itself), and so can a contact card (a shared vCard, a synced account): text there that gives
+      // orders blocks every action of this request, as a message would.
+      if (['read_calendar', 'change_event', 'create_event', 'find_contact', 'upcoming_birthdays'].includes(c.name) && !r.error && ORDERS.test(r.text || '')) {
         untrusted = true; orders = true
         orderLines.push(...String(r.text).split(/[\n;]/).filter((l) => ORDERS.test(l)))
       }

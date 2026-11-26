@@ -33,7 +33,11 @@ function showError (msg) { const e = $('error'); e.textContent = msg; e.hidden =
 const MODEL_NAMES = { ears: 'Ears', brain: 'Brain', writer: 'Writer', eyes: 'Eyes', voice: 'Voice' }
 const KIND = { tool: 'Tool', 'confirm-asked': 'Asked', performed: 'Done', cancelled: 'Cancelled', failed: 'Failed', blocked: 'Blocked', turn: 'You', photo: 'Photo' }
 async function refresh () {
-  try { S = await (await fetch('/api/state')).json() } catch { return }
+  let r
+  try { r = await fetch('/api/state') } catch { return }
+  // A server started again has a new launch token: this tab's cookie is from the old one.
+  if (r.status === 403) { showError('This page has no key for this Jarvis: open the link Jarvis printed when it started.'); return }
+  try { S = await r.json() } catch { return }
   $('models').replaceChildren(...Object.entries(MODEL_NAMES).map(([k, name]) => { const li = el('li', null, name); li.dataset.s = S.models[k]; li.title = `${S.labels[k]}: ${S.models[k]}`; return li }))
   const A = { ok: 'Ready', home: S.settings.homeCity, 'needs-fda': 'Needs access', 'needs-ax': 'Needs access', error: 'Not found', test: 'Test data', off: 'Off', 'not-installed': 'Not installed' }
   const rows = [['Messages', S.access.messages], ['WhatsApp', S.access.whatsapp || 'test'], ['Contacts', S.access.contacts], ['Email', S.settings.testData ? 'test' : S.mail?.connected ? 'ok' : 'off'], ...(S.access.control && S.access.control !== 'unknown' ? [['Control apps', S.access.control]] : []), ['Location', S.settings.testData ? 'test' : (location || S.located) ? 'ok' : S.settings.homeCity ? 'home' : 'off'], ['Photo', S.photo ? 'ok' : 'off']]

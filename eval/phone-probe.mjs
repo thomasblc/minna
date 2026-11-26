@@ -4,6 +4,7 @@
 import { runTurn, primePrefix } from '../core/agent.mjs'
 import { langOf } from '../core/lang.mjs'
 import { createToolbox } from '../tools/index.mjs'
+import { verifiedPath } from '../lib/models.mjs'
 
 const argv = process.argv.slice(2)
 const opt = (k, d) => (argv.includes(k) ? argv[argv.indexOf(k) + 1] : d)
@@ -11,7 +12,7 @@ const n = Number(opt('--n', 3))
 const think = Number(opt('--think', 256))
 const texts = argv.filter((a, i) => !a.startsWith('--') && !argv[i - 1]?.startsWith('--'))
 const sdk = await import(process.env.JARVIS_SDK || '@qvac/sdk')
-const modelId = await sdk.loadModel({ modelSrc: 'https://huggingface.co/qvac/BotPsy-0.8B-GGUFs/resolve/main/botpsy-0.8b-q4_k_m-imat.gguf', modelType: 'llm', modelConfig: { ctx_size: 8192, tools: true, cache_share_across_keys: true } })
+const modelId = await sdk.loadModel({ modelSrc: await verifiedPath('botpsy-0.8b-q4_k_m-imat.gguf', sdk), modelType: 'llm', modelConfig: { ctx_size: 8192, tools: true, cache_share_across_keys: true } })
 const toolbox = createToolbox()
 const ctx = { router: 'all', tools: ['get_weather', 'get_location', 'web_search', 'find_contact', 'upcoming_birthdays', 'send_message', 'get_directions', 'generate_image', 'look_at_photo', 'read_emails', 'send_email', 'ask_friend_availability'], write: null, answer: null, thinkBudget: think, mock: true, cache: { ready: {} }, me: opt('--me', null) }
 for (const text of texts) {

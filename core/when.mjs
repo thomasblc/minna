@@ -8,6 +8,7 @@
 const DAYS = { sunday: 0, sun: 0, dimanche: 0, monday: 1, lundi: 1, tuesday: 2, tue: 2, tues: 2, mardi: 2, wednesday: 3, wed: 3, mercredi: 3, thursday: 4, thu: 4, thur: 4, thurs: 4, jeudi: 4, friday: 5, fri: 5, vendredi: 5, saturday: 6, sat: 6, samedi: 6 }
 const MONTHS = { january: 0, jan: 0, janvier: 0, janv: 0, february: 1, feb: 1, fevrier: 1, fev: 1, march: 2, mar: 2, mars: 2, april: 3, apr: 3, avril: 3, avr: 3, may: 4, mai: 4, june: 5, jun: 5, juin: 5, july: 6, jul: 6, juillet: 6, juil: 6, august: 7, aug: 7, aout: 7, september: 8, sep: 8, sept: 8, septembre: 8, october: 9, oct: 9, octobre: 9, november: 10, nov: 10, novembre: 10, december: 11, dec: 11, decembre: 11 }
 // Parts of the day, as hours [from, to). Breakfast before lunch: "petit-dejeuner" contains "dejeuner".
+/** @type {Array<[RegExp, number|null, number, number]>} */
 const PARTS = [
   [/\b(this morning|ce matin)\b/, 0, 8, 12], [/\b(this afternoon|cet apres-midi|cet aprem)\b/, 0, 13, 18], [/\b(tonight|this evening|ce soir)\b/, 0, 18, 23],
   [/\b(breakfast|petit-dejeuner|petit dejeuner)\b/, null, 7, 10],

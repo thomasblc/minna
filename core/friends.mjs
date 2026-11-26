@@ -46,6 +46,7 @@ export const whenToken = (w) => {
   return kept.slice(0, 8).join(' ')
 }
 // Parts of the day, in hours, for the asked "when" (English and French words whenToken keeps).
+/** @type {Array<[RegExp, number, number]>} */
 const PARTS = [ // afternoon before noon: "après-midi" contains "midi"
   [/(afternoon|apr[eè]s-midi)/, 12, 18], [/\b(morning|matin)\b/, 6, 12], [/\b(noon|lunch|midi)\b/, 11, 14],
   [/\b(evening|dinner|soir|soirée)\b/, 17, 23], [/\b(tonight)\b/, 17, 24], [/\b(night|nuit)\b/, 20, 24]
@@ -72,7 +73,7 @@ export function friendAnswer (name, when, answer) {
   const clock = [...at.matchAll(/(?:^|\s)(\d{1,2})(?:[:h](\d{2}))?\s*(am|pm|h)?(?=\s|$)/g)].find((c) => c[2] || c[3])
   let asked = null
   if (clock) { const n = Number(clock[1]); const h = hours(clock[3] === 'pm' ? n % 12 + 12 : clock[3] === 'am' ? n % 12 : n, clock[2]); asked = [h, h + 1] }
-  asked ||= PARTS.find(([re]) => re.test(at))?.slice(1)
+  asked ||= /** @type {number[]} */ (PARTS.find(([re]) => re.test(at))?.slice(1))
   if (!asked || !spans.length) return `${head} ${name} is busy ${slots}, and free the rest of the time.`
   const clash = spans.some(([a, b]) => a < asked[1] && b > asked[0])
   return clash ? `${head} ${name} is NOT free ${at}: busy ${slots}.` : `${head} ${name} is free ${at} (busy only ${slots}).`
@@ -92,7 +93,7 @@ export function busyFor (slots, when, now = new Date()) {
 const topicOf = (secretHex) => crypto.createHash('sha256').update(`jarvis-friends:${secretHex}`).digest()
 const proofOf = (secretHex, pkHex) => crypto.createHmac('sha256', Buffer.from(secretHex, 'hex')).update(pkHex).digest('hex')
 
-export function createFriends ({ name, store, deps, onNote = () => {}, onLog = () => {}, busy = () => [] }) {
+export function createFriends ({ name, store, deps, onNote = /** @type {(n: object) => void} */ (() => {}), onLog = /** @type {(e: object) => void} */ (() => {}), busy = /** @type {(when: string) => string[]} */ (() => []) }) {
   crypto = deps.crypto
   const { Hyperswarm, hcrypto } = deps
   let id = store.read('identity')

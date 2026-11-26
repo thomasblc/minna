@@ -77,6 +77,7 @@ export async function smtpSend ({ host, port, security = 'ssl', user, pass, from
   const messageId = `<${uuid}@jarvis.local>`
   // The reader is attached before waiting for the connection: bare-tls (the phone) starts its TLS
   // handshake only once the stream is read, so waiting for 'connect' first never ends there.
+  /** @type {ReturnType<typeof lines>} */
   let rd
   let sock = await new Promise((resolve, reject) => {
     // The connect callback, not an event name: Node's TLS socket says 'secureConnect', bare-tls (the

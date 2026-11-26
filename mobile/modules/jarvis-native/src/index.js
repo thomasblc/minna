@@ -5,6 +5,9 @@ const Native = requireNativeModule('JarvisNative')
 export const memory = () => Native.memory()
 export const launchArgs = () => Native.launchArgs()
 export const log = (line) => Native.log(String(line))
+export const clearLog = () => { try { Native.clearLog?.() } catch {} }
+// Hex SHA-256 of a file, or null. No native function (an older iOS build): null, so the check fails closed.
+export const fileSha256 = (p) => (Native.fileSha256 ? Native.fileSha256(p) : Promise.resolve(null))
 
 // Persisted JSON values (UserDefaults).
 export function getState (key, fallback = null) {

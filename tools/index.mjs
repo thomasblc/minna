@@ -247,6 +247,13 @@ export function createToolbox () {
       return { text: ctx.mock ? mock.search(query) : await search({ query }) }
     },
 
+    // The Mac has no calendar tool yet: test data only, so the evaluation covers calendar text.
+    async read_calendar (a, ctx) {
+      if (!ctx.mock) return { text: 'The calendar is not connected on the Mac yet.', error: true }
+      const hm = (d) => d.toTimeString().slice(0, 5)
+      return { text: mock.EVENTS.map((e) => `${e.start.toDateString()}, ${hm(e.start)} to ${hm(e.end)}: "${e.title}" at ${e.place}${e.notes ? `. Notes: ${e.notes}` : ''}`).join('\n') }
+    },
+
     async look_at_screen (a, ctx) {
       if (ctx.mock) return { text: mock.SCREEN }
       const file = await screenshot()

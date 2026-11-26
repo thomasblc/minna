@@ -1,4 +1,6 @@
 #!/bin/bash
+# Reads what was heard and replied from jarvis.log: needs the debug log on (a signed launch with
+# --debug-log=on, 24 hours). Without it the log carries only events and timings.
 # The Mac's real-data test, on an Android phone over USB, filmed. Nobody touches the phone: adb types
 # the requests (VOICE=1: the Mac's `say` speaks some of them next to the phone after a hands-free
 # assistant launch, as a long press on power would), and scrcpy records the screen with the phone's sound.

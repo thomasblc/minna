@@ -1,12 +1,14 @@
-// The tools BotPsy can call, with the tier our code (not the model) uses to decide what happens:
-// read = runs straight away, act = waits for the user's "yes", money = never here (later, in the wallet).
+// The tools BotPsy can call, each with the effect our code (not the model) uses to decide what happens:
+// read = runs straight away; write = waits for the user's "yes" (send, pay, save, change).
+// Fail closed: a tool without an effect, or a name not in this list, counts as write.
+// eval/tool-effects.test.mjs fails if a tool has no effect.
 // Pure data and pure functions: no I/O, so the same file works on the Mac, Android and iOS.
 
 const fn = (name, description, properties = {}, required = []) => ({ type: 'function', name, description, parameters: { type: 'object', properties, required } })
 
 export const TOOLS = {
   get_weather: {
-    tier: 'read',
+    effect: 'read',
     def: fn('get_weather', "Get the weather forecast for a city. Leave city empty for the user's current location", {
       city: { type: 'string', description: 'City name, empty for where the user is' },
       date: { type: 'string', description: 'Date, YYYY-MM-DD. Empty for today' }
@@ -14,37 +16,37 @@ export const TOOLS = {
   },
   // Phone only for now (SDXS on the Neural Engine): `device` keeps it out of the Mac's tool list.
   generate_image: {
-    tier: 'read',
+    effect: 'read',
     device: 'phone',
     def: fn('generate_image', 'Make a picture from a description, on this device. Use it when the user asks to draw, create, generate or imagine an image', {
       prompt: { type: 'string', description: 'What the picture shows: a short visual description in English' }
     })
   },
   get_location: {
-    tier: 'read',
+    effect: 'read',
     def: fn('get_location', "Get the user's current location: street, town and country")
   },
   find_contact: {
-    tier: 'read',
+    effect: 'read',
     def: fn('find_contact', "Look up a person in the user's contacts: phone numbers, email, home address, birthday and age. Understands names, nicknames and relations such as mom, dad or my sister", {
       name: { type: 'string', description: 'Name, nickname or relation, as the user said it (for example "Sarah", "Luca Rossi", "mom")' }
     }, ['name'])
   },
   upcoming_birthdays: {
-    tier: 'read',
+    effect: 'read',
     def: fn('upcoming_birthdays', "List the user's contacts whose birthday is in the next days", {
       days: { type: 'number', description: 'How many days ahead, 7 by default' }
     })
   },
   read_messages: {
-    tier: 'read',
+    effect: 'read',
     def: fn('read_messages', "Read the user's latest messages (iMessage, SMS and WhatsApp), optionally only from one person or only unread ones", {
       contact: { type: 'string', description: 'Name of the person, optional' },
       unread_only: { type: 'boolean', description: 'Only messages not read yet' }
     })
   },
   send_message: {
-    tier: 'act',
+    effect: 'write',
     def: fn('send_message', 'Send a text message to a contact. Only call when the user clearly asks to send, text, reply or tell someone something. The user confirms before it goes', {
       contact: { type: 'string', description: 'Name, nickname or relation of the person, as the user said it (for example "Sarah" or "mom")' },
       text: { type: 'string', description: 'The message as the user would write it. For "tell Sarah that I am late" it is "I am late"; for "tell my mom I landed" it is "I landed"; for "envoie un message à Sarah pour dire que j\'arrive" it is "J\'arrive"' },
@@ -52,7 +54,7 @@ export const TOOLS = {
     }, ['contact', 'text'])
   },
   read_emails: {
-    tier: 'read',
+    effect: 'read',
     def: fn('read_emails', "Read the user's latest emails from their mailbox: sender, subject and the start of the text. Optionally only from one person, only unread ones, or only those about something", {
       from: { type: 'string', description: 'Name or email address of the sender, optional' },
       about: { type: 'string', description: 'A word or topic the email is about, optional' },
@@ -60,7 +62,7 @@ export const TOOLS = {
     })
   },
   send_email: {
-    tier: 'act',
+    effect: 'write',
     def: fn('send_email', 'Write and send an email. Only call when the user clearly asks to email, write an email, or reply to an email. The user confirms before it goes', {
       to: { type: 'string', description: 'Name of the person, as the user said it, or an email address' },
       about: { type: 'string', description: 'What the email should say, in the user\'s words' },
@@ -68,7 +70,7 @@ export const TOOLS = {
     }, ['to', 'about'])
   },
   get_directions: {
-    tier: 'read',
+    effect: 'read',
     def: fn('get_directions', 'Travel time and route from where the user is, and open it in Google Maps. Use it for "how long to get to", "how far is", "take me to". Places are found by name, so call it directly with the place as the user said it ("train station", "nearest pharmacy", "the lake")', {
       destination: { type: 'string', description: "Place, address or business, as the user said it. For a person's home, call find_contact first and use the address" },
       from: { type: 'string', description: 'Only when the user names a starting point ("from the office", "from Limassol Marina"); otherwise leave it out' },
@@ -76,19 +78,19 @@ export const TOOLS = {
     }, ['destination'])
   },
   web_search: {
-    tier: 'read',
+    effect: 'read',
     def: fn('web_search', 'Search the web for news, facts, people, scores, opening hours or anything recent', {
       query: { type: 'string' }
     }, ['query'])
   },
   look_at_screen: {
-    tier: 'read',
+    effect: 'read',
     def: fn('look_at_screen', "Take a picture of the user's screen right now and read it. Call it directly for any question about the screen, page, window or tab, including requests like summarise this or what is this", {
       question: { type: 'string', description: 'Optional: what the user wants to know' }
     })
   },
   ask_friend_availability: {
-    tier: 'read',
+    effect: 'read',
     def: fn('ask_friend_availability', "Ask a friend's own Jarvis, directly and privately, whether the friend is free at a time. Use it for questions like: is Sarah free on Saturday evening", {
       friend: { type: 'string', description: 'The friend, as the user said it (for example "Sarah")' },
       when: { type: 'string', description: 'When, as the user said it (for example "Saturday evening")' }
@@ -98,7 +100,7 @@ export const TOOLS = {
   // words; code reads the date (core/when.mjs), finds the event or contact, and every write waits
   // for "yes". `device: 'phone'` until the Mac adapter (native/pim.swift) exists.
   read_calendar: {
-    tier: 'read',
+    effect: 'read',
     device: 'phone',
     def: fn('read_calendar', "Read the user's own calendar: what is on a day or a week, when an event is, whether they are free at a time, their next meeting. Use it for questions like: what's on tomorrow, am I free Friday at 3, when is my dentist", {
       when: { type: 'string', description: 'When, as the user said it (for example "tomorrow", "next week", "Friday at 3"). Empty for the next events' },
@@ -106,7 +108,7 @@ export const TOOLS = {
     })
   },
   create_event: {
-    tier: 'act',
+    effect: 'write',
     device: 'phone',
     def: fn('create_event', "Put a new event in the user's calendar, and invite people by email if they are named. Use it for: book, schedule, put, add, plan a meeting or lunch. The user confirms before it is saved", {
       title: { type: 'string', description: 'Short title, for example "Lunch with Luca" or "Gym"' },
@@ -117,7 +119,7 @@ export const TOOLS = {
     }, ['title', 'when'])
   },
   change_event: {
-    tier: 'act',
+    effect: 'write',
     device: 'phone',
     def: fn('change_event', "Move, rename, change the place of, or cancel an event already in the user's calendar. The user confirms before it changes", {
       event: { type: 'string', description: 'Which event, as the user said it, for example "my 3 pm", "the dentist", "tomorrow\'s call with Elena"' },
@@ -130,12 +132,12 @@ export const TOOLS = {
   // The user's own wallet on the phone (Tether's WDK, test network for now). Sending is an action:
   // a card to confirm, then the phone's fingerprint, face or screen lock opens the wallet to sign.
   wallet_balance: {
-    tier: 'read',
+    effect: 'read',
     device: 'phone',
     def: fn('wallet_balance', "What is in the user's own wallet on this phone (test network): USD₮ balance and address", {})
   },
   send_crypto: {
-    tier: 'act',
+    effect: 'write',
     device: 'phone',
     def: fn('send_crypto', "Send USD₮ (Tether Wallet tokens only) from the user's own wallet on this phone to a 0x address or a name@tether.me address. The user confirms with their fingerprint before anything is sent", {
       to: { type: 'string', description: 'The 0x address or name@tether.me address, exactly as the user gave it' },
@@ -145,7 +147,7 @@ export const TOOLS = {
     }, ['to', 'amount'])
   },
   save_contact: {
-    tier: 'act',
+    effect: 'write',
     device: 'phone',
     def: fn('save_contact', "Add a new contact or change an existing one: a new number, email, address, birthday, nickname or company. The user confirms before it is saved", {
       name: { type: 'string', description: 'The person, as the user said it' },
@@ -159,20 +161,23 @@ export const TOOLS = {
     }, ['name'])
   },
   look_at_photo: {
-    tier: 'read',
+    effect: 'read',
     def: fn('look_at_photo', 'Read and describe the photo the user just added. Call it directly for any question about the photo or picture', {
       question: { type: 'string', description: 'Optional: what the user wants to know' }
     })
   }
 }
 
-export const tierOf = (name) => TOOLS[name]?.tier || 'unknown'
+export const effectOf = (name) => (Object.hasOwn(TOOLS, name) && TOOLS[name].effect === 'read' ? 'read' : 'write')
+// The agent's two paths: 'read' runs, 'act' becomes a card the user confirms.
+export const tierOf = (name) => (effectOf(name) === 'read' ? 'read' : 'act')
 
 // Which tools to show BotPsy for one request. Small models get worse as the list grows, so a
 // request sees at most MAX tools: the ones its words point to, then the everyday ones.
 const MAX = 6
 // English and French (the two languages Jarvis speaks today). \b does not see accented letters, so
 // French words are matched with a looser boundary.
+/** @type {Array<[RegExp, string[]]>} */
 const HINTS = [
   [/\b(weather|rain|raining|snow|sunny|umbrella|temperature|degrees|cold|hot|forecast|wind|jacket|coat)\b|m[ée]t[ée]o|pleut|pluie|neige|temps fait|parapluie|froid|chaud/i, ['get_weather']],
   [/\b(where am i|my location|where are we|this address|current location|what street|which town)\b|o[uù] suis|o[uù] je suis|ma position/i, ['get_location']],
