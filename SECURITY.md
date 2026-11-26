@@ -95,7 +95,7 @@ first launch: a read error turns friend features off instead of making a new ide
 Settings > Reset key comes after a warning. Connections from keys that are not friends are refused.
 An invite opens the firewall only until it is used, for 10 minutes at most, or until the worker
 stops. A stranger must prove an open invite within 5 s or is cut, with at most 4 strangers at once
-and small buffers. Remove friend (phone Settings, Mac) drops the key at once: it is refused until a
+and small buffers. Remove friend (phone Settings; on the Mac only the API, no button yet) drops the key at once: it is refused until a
 new invite. Two message types only (`free_busy`, `note`). Free text that answers "when" passes a
 word allowlist, so a code read from an SMS cannot leave. Checked on the iPhone 13 and the Seeker
 (2026-11-26): after a remove, asks and notes fail; re-pair works; an unused invite closes after
