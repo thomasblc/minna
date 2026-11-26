@@ -96,7 +96,11 @@ Settings > Reset key comes after a warning. Connections from keys that are not f
 An invite opens the firewall only until it is used, for 10 minutes at most, or until the worker
 stops. A stranger must prove an open invite within 5 s or is cut, with at most 4 strangers at once
 and small buffers. Remove friend (phone Settings; on the Mac only the API, no button yet) drops the key at once: it is refused until a
-new invite. Two message types only (`free_busy`, `note`). Free text that answers "when" passes a
+new invite. Four ask types only: `free_busy`, `free_slots` (up to 2 free hours, 9 to 18, times
+only, never titles), `contact_request` (email only: the asked phone shows a Share card that expires
+after 2 minutes, at most one open per friend, 60 s cooldown; only a validated address comes back)
+and `note`. A friend may ask at most 10 times a minute and is cut past 30. Each side's chat shows
+what a friend asked and what was shared. Free text that answers "when" passes a
 word allowlist, so a code read from an SMS cannot leave. Checked on the iPhone 13 and the Seeker
 (2026-11-26): after a remove, asks and notes fail; re-pair works; an unused invite closes after
 10.5 min.
