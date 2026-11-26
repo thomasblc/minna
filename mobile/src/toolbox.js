@@ -437,8 +437,15 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       // Friends with their own Jarvis and no email here: their phones are asked at the same time.
       const known = await friends?.list?.().catch(() => ({ friends: [] })) || { friends: [] }
       const asked = new Map()
+      // Any name with several contacts is asked about first: no friend's phone gets a Share card for an
+      // event that then stops at "which one".
+      const book = await contacts().catch(() => [])
       for (const n of names) {
-        const f = matchContacts(n, await contacts().catch(() => []))
+        const f = matchContacts(n, book)
+        if (f.length > 1) return { text: `${f.length} contacts match "${n}": ${f.map((c) => c.name).join(', ')}. Ask the user which one.`, options: f.slice(0, 5).map((c) => c.name) }
+      }
+      for (const n of names) {
+        const f = matchContacts(n, book)
         // Asked only when an invitation can go out at all (a mail account), or the friend would share
         // an address for nothing.
         if (!f[0]?.emails[0] && f.length <= 1 && mail?.connected() && known.friends?.some((x) => x.name.toLowerCase() === n.toLowerCase())) {

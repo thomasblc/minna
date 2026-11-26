@@ -315,7 +315,10 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       const when = whenToken(msg.when)
       // Today: only hours still to come. A "when" with no day word means today.
       const t = new Date(now())
-      const today = !/\b(tomorrow|demain|monday|tuesday|wednesday|thursday|friday|saturday|sunday|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b/.test(when)
+      // Today: no day word, or this weekday's name (not "next ...").
+      const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+      const named = DAYS.findIndex((d) => new RegExp(`\\b${d}\\b`).test(when))
+      const today = named >= 0 ? named === t.getDay() && !/\bnext\b/.test(when) : !/\b(tomorrow|demain|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b/.test(when)
       const slots = freeSlots(busy(when), { from: today ? Math.max(9, t.getHours() + 1) : 9 })
       onAsked({ from: friendName(pk), when, kind: 'slots', shared: slots })
       send({ type: 'answer', id: msg.id, intent: 'free_slots', when, slots })
