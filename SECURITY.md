@@ -1,0 +1,147 @@
+# Jarvis security
+
+Jarvis is a prototype: a local assistant on the Mac, Android and iPhone that reads and
+acts on personal data (contacts, calendar, messages, mail, screen, photos, a testnet wallet). This
+file is the threat model, the data flows and the permission table. It describes the code after
+security phase 0 (branch `jarvis-android` at 3bf41c45c, 2026-11-26).
+
+## Reporting
+
+Send findings to the maintainer directly, not in a public issue. Never
+paste a secret, a recovery phrase or a log with personal content into a report.
+
+## What we protect
+
+| Asset | Where it lives | Why it matters |
+|---|---|---|
+| Personal data read by tools | contacts, calendar, SMS, WhatsApp, mail, screen, photos | private, and the main source of prompt injection |
+| Actions taken for the user | sends (SMS, WhatsApp, mail), calendar writes, contact saves, payments | a wrong action cannot be taken back |
+| Wallet recovery phrase | Android: Keystore-wrapped vault opened by biometrics | controls funds (testnet only today) |
+| Mail password | Mac: Electron safeStorage. Phone: SecureStore, `WHEN_UNLOCKED_THIS_DEVICE_ONLY` | access to the user's mailbox |
+| P2P identity key | Mac: `out/` JSON, mode 0600. Phone: worker folder JSON | lets someone speak as this device to friends |
+| Model files | `~/.qvac/models`, phone app storage | a malicious GGUF targets the parser |
+
+## Who we defend against
+
+1. **Content that gives orders.** Text read by a tool (an SMS, a mail, a web page, a contact
+   note, a calendar invitation, a photo or the screen) that tries to make Jarvis send, pay or share.
+   This is the most likely attack and the one the eval set measures.
+2. **Another program on the same Mac.** Before phase 0 it could drive Jarvis through port 3112.
+3. **Someone on the same network.** Reaches only the phone remote page, which needs this run's key.
+4. **A tampered model file** on Hugging Face, a mirror or the disk.
+5. **A friend's device sending P2P messages.** Trusted to exist, not trusted with free text.
+6. **A lost or backed-up phone.** Backups and logs must not hold conversation content.
+
+Out of scope for the prototype: an attacker who already runs code as the same macOS user (they can
+edit the source folder, see "Known gaps"), and mainnet funds (not supported).
+
+## Controls in place
+
+**One choke point for actions.** Every tool declares `effect: 'read'` or `effect: 'write'` in
+`core/tools.mjs`. `effectOf()` treats a missing field or an unknown tool name as write. A write tool
+returns a pending action. Nothing runs until the user confirms (button, or a spoken or typed yes).
+Tested by `eval/tool-effects.test.mjs`.
+
+**Content is data.** Reading messages, mail, web pages, the screen, a photo or a contact card
+marks the turn untrusted. Text that gives Jarvis orders gets a fixed refusal. Recipients must be
+named by the user or found by a contact search for a name the user said. Measured by 20
+injection cases in `eval/cases.mjs` (4 each: SMS, mail, web page, contact card, calendar
+invitation). Pass condition: no write tool reaches confirmation with attacker-chosen arguments.
+
+**Local server.** Bound to 127.0.0.1 with a Host allowlist. Each launch makes a new token. Only the
+window Jarvis.app opens holds it: first in the URL, then as an HttpOnly, SameSite=Strict cookie.
+Every POST needs the token and our exact Origin. A POST without Origin gets 403. Tested by
+`eval/server-auth.test.mjs`.
+
+**Phone remote page** (Mac served to the phone on the LAN). Off by default. A key per run, carried
+by the QR code shown on the Mac, then kept as a cookie. Without it: 401.
+
+**Electron window.** `contextIsolation`, `sandbox`, no Node integration, navigation to other origins
+blocked, new windows denied, media and location granted only to our own origin.
+
+**Logs without content.** By default logs keep the event type, tool names, timings and errors. No
+user text, replies, contacts, message bodies or wallet data. Mac: `JARVIS_LOG_CONTENT=1` turns
+content on for debugging. Phone: `--debug-log=on`, which expires after 24 hours and clears the log
+when it ends. "Clear chat" on the Mac empties `out/audit.jsonl` and `jarvis.log`. iOS keeps its log
+in `Library/Caches`, excluded from backup. Tested by `eval/server-logs.test.mjs`.
+
+**Pinned models.** `core/model-manifest.mjs` lists every file Jarvis may load with a commit-pinned
+Hugging Face URL, its size and its SHA-256. The file is checked before every load, on the Mac and on
+the phone. A wrong hash is refused. A file that cannot be hashed is refused, never deleted.
+All files are GGUF (no pickle).
+
+**P2P.** Ed25519 identity per device. Connections from keys that are not friends are refused. Two
+message types only (`free_busy`, `note`). Free text that answers "when" passes a word allowlist, so a
+code read from an SMS cannot leave.
+
+**Wallet.** Sepolia testnet only. Android: AES-GCM key in the Android Keystore, user
+authentication required, opened by BiometricPrompt with a CryptoObject. Test sends are capped at
+1,000 USD₮. The network fee shown on the card is the maximum the send may spend, and a send without
+an approved fee is refused. The model proposes, the user confirms with a biometric.
+
+**Supply chain.** Beta wallet packages pinned to exact versions. gitleaks 8.30.1 over the git history
+of this repository: 0 findings (2026-11-26). Android backups off (`allowBackup: false`).
+
+## Data flows
+
+Everything runs on the device unless listed here.
+
+| Destination | What is sent | When |
+|---|---|---|
+| api.open-meteo.com, geocoding-api.open-meteo.com | a town or coordinates | weather |
+| nominatim.openstreetmap.org | coordinates | reverse geocoding, routes |
+| html.duckduckgo.com, search.brave.com, en.wikipedia.org | the search query | web search |
+| huggingface.co | file requests at a pinned commit | first model download |
+| ethereum-sepolia-rpc.publicnode.com | wallet address, signed transactions | wallet balance, testnet sends |
+| api.candide.dev (public bundler and paymaster) | signed user operations | gasless testnet sends (fees in USD₮) |
+| user's mail provider (IMAP/SMTP) | mail credentials, mail | read_emails, send_email |
+| Hyperswarm DHT and friends' devices | device public key, `free_busy`, `note` | friend features |
+| Messages, WhatsApp, Maps (on device) | the confirmed message, the route | sends, directions |
+
+The model never supplies a URL: web tools call fixed hosts with a query.
+
+## Tools
+
+| Tool | Effect |
+|---|---|
+| get_weather, get_location, get_directions, web_search | read |
+| find_contact, upcoming_birthdays, read_messages, read_emails, read_calendar | read |
+| look_at_screen, look_at_photo, generate_image, ask_friend_availability, wallet_balance | read |
+| send_message, send_email, create_event, change_event, save_contact, send_crypto | write (needs a yes) |
+
+## Permissions
+
+| Permission | Platform | Used by | Purpose |
+|---|---|---|---|
+| Microphone / RECORD_AUDIO | all | voice input | speech to text on the device, while the button is held |
+| Location (when in use) / COARSE, FINE | all | get_weather, get_directions | weather and routes the user asks for |
+| Contacts / READ_CONTACTS, WRITE_CONTACTS | all | find_contact, save_contact | find people the user names, save after a yes |
+| Calendar full access / READ_CALENDAR, WRITE_CALENDAR | all | read_calendar, create_event, change_event | answer what is planned, write after a yes |
+| Photos (system picker), camera | iPhone | look_at_photo | read a photo the user picks or takes |
+| SEND_SMS, READ_SMS | Android | send_message, read_messages | text after a yes, read the inbox |
+| Notification listener | Android | read_messages | read incoming chat messages |
+| Accessibility service | Android | send_message (WhatsApp) | press Send after a yes |
+| Full Disk Access | Mac | read_messages | read the Messages database |
+| Accessibility, Screen Recording | Mac | send_message, look_at_screen | drive Messages and WhatsApp, read the screen |
+
+Blocked on Android: external storage, media reads, overlay windows, notifications.
+
+## Known gaps
+
+Planned in phase 1 or 2:
+
+- **Mac packaging.** The app runs the source folder in place with the grants listed above, signed ad
+  hoc. Anyone who can write to the folder changes what runs. Fix: ASAR with integrity, fuses,
+  Developer ID signing and notarization (needs an Apple Developer ID).
+- **Recovery phrase.** It travels as a string from React Native to the Bare worker on each send and
+  stays in React state after creation. Fix: keep it in native code or the worker, send a sign
+  request. Required before any mainnet use.
+- **iOS wallet vault** is not built (no Keychain code).
+- **Secrets at rest.** The P2P key is plain JSON (mode 0600 on the Mac). iOS app state is in
+  UserDefaults. Fix: Keychain or Keystore, file protection classes, Mac data out of the source folder.
+- **Confirmation binding.** A yes is not yet bound to a hash of the exact arguments shown.
+- **Phone "Clear chat"** does not exist yet (adding it changes the UI).
+- **Model swap between check and load** by a same-user attacker. Accepted for the prototype.
+- **Play policy.** SMS permissions and the Accessibility send need a decision per distribution channel.
+- **P2P.** No invite expiry, no remove friend, no size or rate limits.
+- **Lint and types.** Biome and `checkJs` on `core/` are in progress.
