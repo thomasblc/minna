@@ -102,8 +102,12 @@ const WORDS_NUM = (n) => (/^\d+$/.test(n) ? Number(n) : NUMBERS[n] || null)
 // Through a contact: the weather where someone lives, the way to someone's home. find_contact first,
 // then the forecast for the town or the route to the address (agent.mjs fills them from the card).
 const HOME = "(?:place|house|home|flat|apartment|address)"
+// Hermes (the phone's JS engine) refuses a group name used twice in one pattern, even in two
+// alternatives (Node accepts it): one pattern per wording. eval/hermes-regex.test.mjs checks it.
+const WEATHER_WORDS = "^(?:what(?:'s| is| s|s) )?(?:the )?(?:weather|forecast|temperature)(?: going to be| gonna be)?(?: like)?"
 const VIA_CONTACT_WEATHER = [
-  new RegExp(`^(?:what(?:'s| is| s|s) )?(?:the )?(?:weather|forecast|temperature)(?: going to be| gonna be)?(?: like)? (?:where ${NAME} lives(?: now)?|at ${NAME}'s ${HOME})$`),
+  new RegExp(`${WEATHER_WORDS} where ${NAME} lives(?: now)?$`),
+  new RegExp(`${WEATHER_WORDS} at ${NAME}'s ${HOME}$`),
   new RegExp(`^(?:will|is) it(?: going to| gonna)?(?: be)? (?:rain|raining|snow|snowing|sunny|cold|hot|warm|windy|nice) where ${NAME} lives$`)
 ]
 const VIA_CONTACT_ROUTE = [
