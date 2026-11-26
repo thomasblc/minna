@@ -1153,13 +1153,14 @@ export default function App () {
         }
         const t1 = Date.now()
         let online = false
-        for (let i = 0; i < (arg('friends-ask-only', '') ? 60 : 180) && !online; i++) {
+        const waitS = arg('friends-ask-only', '') ? 60 : 180
+        for (let i = 0; i < waitS && !online; i++) {
           const l = await friendsBox.list()
           setState('friends.count', l.friends.length); ctx.current.tools = toolsNow()
           online = l.friends.some((f) => f.name === name && f.online)
           if (!online) await new Promise((r) => setTimeout(r, 1000))
         }
-        log(`FRIENDS ${online ? `online after ${Date.now() - t1} ms` : 'not online after 180 s'} (${Date.now() - t0} ms since start)`)
+        log(`FRIENDS ${online ? `online after ${Date.now() - t1} ms` : `not online after ${waitS} s`} (${Date.now() - t0} ms since start)`)
         await refreshFriends()
         if (arg('friends-when', '')) {
           const t = Date.now()
