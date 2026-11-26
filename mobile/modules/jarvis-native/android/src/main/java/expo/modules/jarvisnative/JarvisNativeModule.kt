@@ -269,6 +269,17 @@ class JarvisNativeModule : Module() {
       JarvisVault.open(context, a, title, subtitle) { secret, err -> promise.resolve(if (secret != null) mapOf("secret" to secret) else mapOf("error" to (err ?: "cancelled"))) }
     }
     Function("vaultDrop") { JarvisVault.drop(context); true }
+    // Tests only: a small file adb can read in the app's external files folder (the P2P test's invite
+    // code), and its removal. expo-file-system refuses to write there. Names are plain words only.
+    Function("writeTestFile") { name: String, text: String ->
+      val dir = context.getExternalFilesDir(null)
+      if (dir == null || !Regex("^[a-z-]{1,40}$").matches(name)) false
+      else try { File(dir, name).writeText(text); true } catch (_: Exception) { false }
+    }
+    Function("deleteTestFile") { name: String ->
+      val dir = context.getExternalFilesDir(null)
+      if (dir == null || !Regex("^[a-z-]{1,40}$").matches(name)) false else File(dir, name).let { !it.exists() || it.delete() }
+    }
     // The P2P identity, encrypted with an Android Keystore key (JarvisKeys).
     AsyncFunction("p2pIdentityLoad") { JarvisKeys.load(context) }
     AsyncFunction("p2pIdentitySave") { secret: String, replace: Boolean -> JarvisKeys.save(context, secret, replace) }

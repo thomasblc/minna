@@ -24,7 +24,7 @@ import { buildIcs, newUid, inviteText } from '../../core/invite.mjs'
 import { eventLine, busySlots } from '../../core/calendar.mjs'
 import { spanText } from '../../core/when.mjs'
 import { lookup as mailLookup } from '../../core/mail/account.mjs' // pure JS: presets + Thunderbird's database
-import { secureScreen, vaultStatus, vaultStore, vaultOpen, vaultDrop, memory, launchArgs, log, getState, setState, sendSms, takeAssist, onAssist, insets, externalDir, sendWhatsApp, senderReady, openSenderSettings, notificationAccess, openNotificationAccess, testCalendar, calendars, calCreate, calEvent, calUpdate, calCancel, calEvents, contactSave, contactRead, contactDelete, calAccess, clearLog, p2pIdentityLoad, p2pIdentitySave } from 'jarvis-native'
+import { secureScreen, vaultStatus, vaultStore, vaultOpen, vaultDrop, memory, launchArgs, log, getState, setState, sendSms, takeAssist, onAssist, insets, externalDir, sendWhatsApp, senderReady, openSenderSettings, notificationAccess, openNotificationAccess, testCalendar, calendars, calCreate, calEvent, calUpdate, calCancel, calEvents, contactSave, contactRead, contactDelete, calAccess, clearLog, p2pIdentityLoad, p2pIdentitySave, writeTestFile, deleteTestFile } from 'jarvis-native'
 import { Directory, Paths } from 'expo-file-system'
 import { FEATURES, PROFILE, load, unload, use, prepare, setStandby, onDemand, onChange, getStatus, modelId, setEnabled, enabled, recoverFromCrash, loadedBrainFile } from './features'
 import { walletBalances, createPhoneToolbox, locateQuietly, forgetContacts } from './toolbox'
@@ -1087,8 +1087,12 @@ export default function App () {
     //   --friends-note=<text>     then send a note
     //   --friends-stay=<s>        stay up that long afterwards, so the other phone can ask this one
     if (arg('friends-invite', '') || arg('friends-accept', '')) {
-      const codeFile = new File(Platform.OS === 'android' && externalDir() ? 'file://' + externalDir() : Paths.document, 'friends-invite-code')
-      const dropCode = () => { try { if (codeFile.exists) codeFile.delete() } catch {} }
+      // Android: the external files folder through the native module (expo-file-system refuses it);
+      // iOS: Documents (devicectl copies it).
+      const ANDROID_FILE = Platform.OS === 'android'
+      const codeFile = ANDROID_FILE ? null : new File(Paths.document, 'friends-invite-code')
+      const putCode = (c) => { if (ANDROID_FILE) { if (!writeTestFile('friends-invite-code', c)) throw new Error('the invite code file could not be written') } else { if (codeFile.exists) codeFile.delete(); codeFile.create(); codeFile.write(c) } }
+      const dropCode = () => { try { if (ANDROID_FILE) deleteTestFile('friends-invite-code'); else if (codeFile.exists) codeFile.delete() } catch {} }
       try {
         const t0 = Date.now()
         let name
@@ -1096,7 +1100,7 @@ export default function App () {
           name = decodeURIComponent(arg('friends-invite', ''))
           const before = (await friendsBox.list()).friends.length
           const code = await friendsBox.invite(name)
-          dropCode(); codeFile.create(); codeFile.write(code)
+          dropCode(); putCode(code)
           setTimeout(dropCode, 10 * 60e3)
           log(`FRIENDS invite ready in ${Date.now() - t0} ms (${code.length} chars, in friends-invite-code)`)
           for (let i = 0; i < 300; i++) {

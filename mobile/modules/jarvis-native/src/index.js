@@ -90,3 +90,6 @@ export const secureScreen = (on) => { try { return !!Native.secureScreen?.(!!on)
 // Without the native side: undefined / 'not available', and the identity stays in the p2p folder.
 export const p2pIdentityLoad = () => (Native.p2pIdentityLoad ? Native.p2pIdentityLoad() : Promise.resolve(undefined))
 export const p2pIdentitySave = (json, { replace = false } = {}) => (Native.p2pIdentitySave ? Native.p2pIdentitySave(json, !!replace) : Promise.resolve('not available'))
+// Tests only (Android): a file adb can read in the external files folder; false where unavailable.
+export const writeTestFile = (name, text) => { try { return !!Native.writeTestFile?.(name, text) } catch { return false } }
+export const deleteTestFile = (name) => { try { return !!Native.deleteTestFile?.(name) } catch { return false } }
