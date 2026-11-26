@@ -119,7 +119,8 @@ test('the Sent mailbox only when the user is the one who sent', async () => {
 })
 
 test('plain email look-ups: read_emails by code, with the person and the topic as said', () => {
-  const r = (say) => directCalls(say, { tools: TOOLS })
+  // A phone that cannot read texts (the iPhone): "what did Alex send me" can only be email there.
+  const r = (say) => directCalls(say, { tools: TOOLS.filter((n) => n !== 'read_messages') })
   assert.deepEqual(r('Did my invite to Alex go out?'), [{ name: 'read_emails', args: { sent: true, to: 'Alex' } }])
   assert.deepEqual(r('What did I send to Alex?'), [{ name: 'read_emails', args: { sent: true, to: 'Alex' } }])
   assert.deepEqual(r('Did Paul send me the invoice?'), [{ name: 'read_emails', args: { from: 'Paul', about: 'invoice' } }])
@@ -137,4 +138,28 @@ test('plain email look-ups: read_emails by code, with the person and the topic a
     'Forward the invoice from Paul to Sarah', 'Did I send Alex the money?x2'.replace('x2', ' and text him')]) assert.equal(r(say), null, say)
   // Without the email tool (no account connected), nothing is routed.
   assert.equal(directCalls('Any new emails?', { tools: ['get_weather'] }), null)
+})
+
+test('email look-ups: time and channel words are never a person or a topic; texts may be meant', async () => {
+  const { asksSent } = await import('../core/tools.mjs')
+  const IOS = TOOLS.filter((n) => n !== 'read_messages') // a phone that cannot read texts
+  const r = (say, recent = '') => directCalls(say, { tools: IOS, recent })
+  for (const say of ['What did I send recently?', 'What did I send lately?', 'What did I send earlier?', 'What did I send last week?']) {
+    const got = r(say)
+    assert.ok(!got || !got[0].args.to, `${say} -> ${JSON.stringify(got)}`)
+  }
+  assert.equal(r('What did I send Alex last week?'), null)
+  assert.equal(r('Any emails about the meeting today?'), null)
+  assert.equal(r('Did Alex send me the link on WhatsApp?'), null)
+  // Every routed Sent wording is one the toolbox reads as the Sent mailbox.
+  for (const say of ['Did my email to Alex go through?', 'Did my reply to Alex get sent?', 'Did my email leave?', 'Did my invite get there?', 'Did my invite go through?', 'Did I get back to Alex?', 'Did I get back to Alex yet?', 'Did my invite to Alex go out?', 'What did I send to Alex?', 'Show my last sent emails']) {
+    const got = r(say)
+    assert.equal(got?.[0]?.args?.sent, true, say)
+    assert.ok(asksSent(say.toLowerCase()), `asksSent misses: ${say}`)
+  }
+  // Without an email word: email only where texts cannot be read, and not right after texting.
+  assert.deepEqual(r('Did Alex reply?'), [{ name: 'read_emails', args: { from: 'Alex' } }])
+  assert.equal(r('Did Alex reply?', 'Text Alex that I am late. Waiting for your yes: text to Alex.'), null)
+  assert.equal(directCalls('Did Alex reply?', { tools: TOOLS }), null) // Android reads texts too
+  assert.deepEqual(directCalls('Did Alex email me?', { tools: TOOLS }), [{ name: 'read_emails', args: { from: 'Alex' } }])
 })

@@ -163,8 +163,10 @@ export class Imap {
       parts.forEach((x, i) => {
         if (!Buffer.isBuffer(x)) return
         const label = String(parts[i - 1] || '')
-        if (/HEADER\.FIELDS[^\]]*\]\s*$/i.test(label)) head = x; else if (/BODY\[TEXT\](<\d+>)?\s*$/i.test(label)) body = x; else whole = whole || x
+        if (/HEADER\.FIELDS[^\]]*\](<[\d.]+>)?\s*$/i.test(label)) head = x; else if (/BODY\[TEXT\](<[\d.]+>)?\s*$/i.test(label)) body = x; else whole = whole || x
       })
+      // A short text part may come as a quoted string instead of a literal.
+      if (head && !body) { const qm = /BODY\[TEXT\](?:<[\d.]+>)? "((?:[^"\\]|\\.)*)"/i.exec(text); if (qm) body = Buffer.from(qm[1].replace(/\\(.)/g, '$1'), 'utf8') }
       const raw = whole || (head ? Buffer.concat([head, body || Buffer.alloc(0)]) : null)
       if (!uid || !raw) continue
       if (this.timing) this.timing.bytes = (this.timing.bytes || 0) + raw.length

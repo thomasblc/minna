@@ -315,7 +315,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
   }
   // A plain email look-up ("What did Alex send me?", "Did my invite go out?") has action words but asks
   // about the past: intent.mjs reads those requests whole, so they are routed too.
-  const direct = ctx.directIntents && lang === 'en' ? directCalls(text, { tools: ALL || [], now, friends: ctx.friends || [], ...friendContext(ctx, now) }) : null
+  const direct = ctx.directIntents && lang === 'en' ? directCalls(text, { tools: ALL || [], now, friends: ctx.friends || [], ...friendContext(ctx, now), recent: history.slice(-4).map((m) => String(m.content)).join(' ') }) : null
   if (direct && ((!CHANGE_WORDS.test(text) && !ACT_WORDS.test(text)) || direct.every((c) => c.name === 'read_emails'))) {
     {
       const ran = []
@@ -582,7 +582,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
       // Only in the request's language (a code-written English answer is not said to a French request),
       // and never with text that gives orders (it would be read out with no check). The location is
       // the answer only to a "where am I": otherwise it is the first step of a route or a forecast.
-      if (r.done && (r.done[lang] || lang !== 'fr') && !(ORDERS.test(r.text || '') && untrusted) && !(c.name === 'read_emails' && (READS_OUT.test(text) || OBEY.test(text))) && (c.name !== 'get_location' || onlyWhereAmI()) && !(r.quick && CHANGE_WORDS.test(text))) doneSay.push(r.done[lang] || r.done.en)
+      if (r.done && (r.done[lang] || lang !== 'fr') && !(ORDERS.test(r.text || '') && untrusted) && !(c.name === 'read_emails' && (READS_OUT.test(text) || OBEY.test(text) || !asksSent(text))) && (c.name !== 'get_location' || onlyWhereAmI()) && !(r.quick && CHANGE_WORDS.test(text))) doneSay.push(r.done[lang] || r.done.en)
       // A small model drifts into the language of the tool result: remind it right where it reads.
       let content = r.text
       if (orders && ORDERS.test(r.text || '')) content += `\n${NOTE}`

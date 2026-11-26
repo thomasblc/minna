@@ -55,7 +55,9 @@ async function connect (opts, timing) {
   return c
 }
 
-const gone = (err) => err?.code === 'GONE' || /ECONNRESET|EPIPE|ETIMEDOUT|socket|closed|not answer in time/i.test(String(err?.message || err))
+// The connection itself failed (not the server refusing a command): worth one more try on a new one.
+const gone = (err) => err?.code === 'GONE' || /^E(CONNRESET|CONNABORTED|PIPE|TIMEDOUT|NETUNREACH|HOSTUNREACH|NOTCONN)$/.test(String(err?.code || '')) ||
+  /ECONNRESET|ECONNABORTED|EPIPE|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|socket|closed|not answer in time|TLS|SSL/i.test(String(err?.message || err))
 
 /**
  * Run `fn(imap, entry)` on this account's open connection (opened and logged in when needed).

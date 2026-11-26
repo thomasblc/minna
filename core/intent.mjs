@@ -159,22 +159,33 @@ const MAIL_SENT = [
   /^what(?:'s| is| s|s) in my (?:sent|outbox)(?: folder| box| mail)?$/,
   new RegExp(`^what (?:${MAILW} )?did i (?:send|email)(?: (?:recently|lately|today))?$`)
 ]
+// Time and channel words: never a person or a topic for an email search ("what did I send recently",
+// "the link on WhatsApp"); such a request goes to the model.
+const NOT_MAIL_WORD = /\b(recently|lately|earlier|today|tonight|yesterday|tomorrow|week|month|year|morning|afternoon|evening|ago|last|whatsapp|text|texts|sms|message|messages|telegram|signal|imessage|chat|dm)\b/
 const NOT_ABOUT = /\b(him|her|them|it|that|this|something|anything)\b/
-const okWho = (n) => okName(n) && !/^(?:i|we|my|you)$/.test(n)
+const okWho = (n) => okName(n) && !/^(?:i|we|my|you)$/.test(n) && !NOT_MAIL_WORD.test(n)
+// Said with an email word: only email is meant. Otherwise "did Alex reply" may be about a text.
+const SAYS_MAIL = /\b(?:e ?mails?|mails?|inbox|mailbox|invite|invitation|outbox)\b/
+const MESSAGING = /\b(?:text|texted|sms|whatsapp|message|messages|messaged|telegram|signal|imessage)\b/i
 
-/** read_emails for a plain email look-up (English), or null. Checked before the action words. */
-export function mailCalls (text, { tools = [] } = {}) {
+/**
+ * read_emails for a plain email look-up (English), or null. Checked before the action words.
+ * `recent`: the last turns' text. Without an email word, a request is routed only when the device
+ * cannot read texts, and not right after a conversation about texts ("text Alex", then "did he reply").
+ */
+export function mailCalls (text, { tools = [], recent = '' } = {}) {
   if (!tools.includes('read_emails')) return null
   const raw = String(text || '')
   if (!raw.trim() || raw.length > 120) return null
   const t = clean(raw)
   if (!t || /\b(and|then|also|but|or|read|summari[sz]e|summary|say|says|said|forward|tell|text|delete|draft)\b/.test(t)) return null
-  const about = (m) => { const a = m.groups?.about?.trim().replace(/^(?:the|an?|my|his|her|their) /, ''); return a && !NOT_ABOUT.test(a) ? { about: asSaid(raw, a) } : null }
+  if (!SAYS_MAIL.test(t) && (tools.includes('read_messages') || MESSAGING.test(String(recent)))) return null
+  const about = (m) => { const a = m.groups?.about?.trim().replace(/^(?:the|an?|my|his|her|their) /, ''); return a && !NOT_ABOUT.test(a) && !NOT_MAIL_WORD.test(a) ? { about: asSaid(raw, a) } : null }
   for (const re of MAIL_SENT) {
     const m = re.exec(t)
     if (!m) continue
     const name = m.groups?.name
-    if (name && !okWho(name)) return null
+    if (name && !okWho(name)) continue
     const a = m.groups?.about ? about(m) : {}
     if (!a) return null
     return [{ name: 'read_emails', args: { sent: true, ...(name ? { to: asSaid(raw, name) } : {}), ...a } }]
@@ -182,7 +193,7 @@ export function mailCalls (text, { tools = [] } = {}) {
   for (const re of MAIL_FROM) {
     const m = re.exec(t)
     if (!m) continue
-    if (!okWho(m.groups.name)) return null
+    if (!okWho(m.groups.name)) continue
     const a = m.groups?.about ? about(m) : {}
     if (!a) return null
     return [{ name: 'read_emails', args: { from: asSaid(raw, m.groups.name), ...a } }]
@@ -202,10 +213,10 @@ export function mailCalls (text, { tools = [] } = {}) {
  * The tool calls for a plain English look-up, or null when the model should read the request.
  * `tools`: the tools this device offers (a call is only made to one of them).
  */
-export function directCalls (text, { tools = [], now = new Date(), friends = [], lastFriend = null, lastDay = null } = {}) {
+export function directCalls (text, { tools = [], now = new Date(), friends = [], lastFriend = null, lastDay = null, recent = '' } = {}) {
   const raw = String(text || '')
   if (!raw.trim() || raw.length > 120) return null
-  const mail = mailCalls(raw, { tools })
+  const mail = mailCalls(raw, { tools, recent })
   if (mail) return mail
   let t = clean(raw)
   if (!t || /\b(and|then|also|but|or|send|text|tell|email|call|remind|book|add|move|cancel|change|save|delete)\b/.test(t)) return null

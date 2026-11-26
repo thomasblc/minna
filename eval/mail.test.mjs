@@ -186,3 +186,18 @@ test('a server announcing a huge reply loses the connection instead of filling m
   await assert.rejects(acc.read({}), /too much/)
   closeAll(); srv.close()
 })
+
+test('FETCH replies in other shapes: an echoed partial size, a quoted short text', async () => {
+  const { Imap } = await import('../core/mail/imap.mjs')
+  const feed = async (reply) => {
+    const m = new Imap({ host: 'x' }); m.sock = { write () {}, destroy () {} }
+    const p = m.fetch([7], { text: 3072 })
+    m.buf = Buffer.from(reply.replace(/TAG/g, `J${m.tag}`)); m.pump()
+    return p
+  }
+  const head = 'Subject: Hello\r\nFrom: Paul <p@x.co>\r\n\r\n'
+  const a = await feed(`* 1 FETCH (UID 7 FLAGS () BODY[HEADER.FIELDS (SUBJECT FROM)] {${head.length}}\r\n${head} BODY[TEXT]<0.3072> {5}\r\nHi Al)\r\nTAG OK\r\n`)
+  assert.match(a[0].raw.toString(), /Subject: Hello[\s\S]*Hi Al/)
+  const b = await feed(`* 1 FETCH (UID 7 FLAGS () BODY[HEADER.FIELDS (SUBJECT FROM)] {${head.length}}\r\n${head} BODY[TEXT]<0> "Short \\"one\\"")\r\nTAG OK\r\n`)
+  assert.match(b[0].raw.toString(), /Subject: Hello[\s\S]*Short "one"/)
+})
