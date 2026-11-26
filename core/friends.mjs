@@ -293,6 +293,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
         // The name is the one this user gave when inviting; the peer's own name is only kept as info,
         // so a peer calling itself "Mom" cannot answer for Mom.
         friends.push({ name: localName(inv?.name, msg.name), theirName: String(msg.name || '').slice(0, 40), publicKey: pk, topic: hex(topicOf(secret)), added: new Date().toISOString() })
+        dial(pk)
         save()
         onLog({ kind: 'p2p', what: `${msg.name}'s Jarvis is now a friend` })
       }
@@ -351,8 +352,16 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     }
   }
 
+  // Each friend is reached two ways at once: the shared topic (both Jarvis announce and look it up on
+  // the DHT) and a direct dial of the friend's public key (joinPeer: looked up by key, retried by
+  // Hyperswarm with backoff while the friend is away). The dial is what makes a relaunch quick: the
+  // side that stayed up keeps trying the key, and topic announces can take a refresh cycle to show.
+  const dial = (pkHex) => { try { swarm.joinPeer?.(Buffer.from(pkHex, 'hex')) } catch {} }
   async function joinAll () {
-    for (const f of friends) for (const t of f.topics || [f.topic]) swarm.join(Buffer.from(t, 'hex'), { server: true, client: true })
+    for (const f of friends) {
+      for (const t of f.topics || [f.topic]) swarm.join(Buffer.from(t, 'hex'), { server: true, client: true })
+      dial(f.publicKey)
+    }
     await swarm.flush().catch(() => {})
   }
   joinAll()
@@ -392,6 +401,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       const p = peers.get(publicKey); peers.delete(publicKey)
       try { p?.conn?.destroy?.() } catch {}
       for (const t of f.topics || [f.topic]) await Promise.resolve(swarm.leave?.(Buffer.from(t, 'hex'))).catch(() => {})
+      try { swarm.leavePeer?.(Buffer.from(publicKey, 'hex')) } catch {}
       onLog({ kind: 'p2p', what: 'A friend was removed' })
       return true
     },
@@ -429,6 +439,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       // The user chose this friend: a removal earlier in the session no longer applies, and the
       // swarm's ban on that key (from our firewall refusing it) is lifted.
       blocked.delete(k); swarm.peers?.get?.(k)?.ban?.(false)
+      if (known(k)) dial(k)
       pendingAccepts.push(s)
       // Only the last few: every proof rides in each hello, and a hello must stay under the 4 KB a
       // stranger may send.
@@ -459,6 +470,20 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       if (intent === 'free_slots') return { name: f.name, slots: validSlots(a.slots), ...(typeof a.when === 'string' ? { when: whenToken(a.when) } : {}) }
       if (intent === 'contact_request') return { name: f.name, email: a.shared === true ? validEmail(a.email) : null }
       return { name: f.name, answer: typeof a.answer === 'string' ? a.answer.slice(0, 600) : null, ...(typeof a.when === 'string' ? { when: whenToken(a.when) } : {}) }
+    },
+    /**
+     * The app came back to the screen: look the topics up again and redial friends who are not
+     * connected (a phone asleep for a while may have lost its connections without noticing).
+     * Returns how many friends were offline.
+     */
+    wake () {
+      const away = friends.filter((f) => !peers.has(f.publicKey) && !blocked.has(f.publicKey))
+      if (!away.length) return 0
+      for (const f of away) {
+        for (const t of f.topics || [f.topic]) { try { swarm.status?.(Buffer.from(t, 'hex'))?.refresh?.({ client: true, server: true }) } catch {} }
+        dial(f.publicKey)
+      }
+      return away.length
     },
     destroy: () => { for (const s of [...invites.keys()]) closeInvite(s); for (const id of [...contactRequests.keys()]) answerContact(id, null); return swarm.destroy() }
   }

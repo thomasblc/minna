@@ -7,8 +7,11 @@ import { EventEmitter } from 'node:events'
 import { createFriends, whenToken, freeSlots, spokenSlot, isNearAddress, validEmail } from '../core/friends.mjs'
 
 class FakeSwarm extends EventEmitter {
-  constructor (opts) { super(); this.firewall = opts.firewall; this.joined = []; this.left = [] }
+  constructor (opts) { super(); this.firewall = opts.firewall; this.joined = []; this.left = []; this.dialed = []; this.undialed = []; this.refreshed = [] }
   join (topic) { this.joined.push(Buffer.from(topic).toString('hex')) }
+  joinPeer (pk) { this.dialed.push(Buffer.from(pk).toString('hex')) }
+  leavePeer (pk) { this.undialed.push(Buffer.from(pk).toString('hex')) }
+  status (topic) { return { refresh: () => this.refreshed.push(Buffer.from(topic).toString('hex')) } }
   async leave (topic) { this.left.push(Buffer.from(topic).toString('hex')) }
   async flush () {}
   destroy () {}
@@ -401,4 +404,24 @@ test('a friend flooding asks: refused past 10 a minute, cut past 30, and the boo
   assert.ok(Date.now() - t < 2000)
   assert.equal(conn.destroyed, true)
   assert.ok(sent.filter((m) => m.refused).length <= 20)
+})
+
+test('each friend is dialed by key at start, redialed on wake while away, and no longer once removed', async () => {
+  const pk = crypto.randomBytes(32).toString('hex')
+  const topic = crypto.randomBytes(32).toString('hex')
+  const j = jarvis('Me', [{ name: 'Alex', publicKey: pk, topic }])
+  const sw = j.swarm()
+  assert.deepEqual(sw.dialed, [pk])
+  assert.deepEqual(sw.joined, [topic])
+  // Away: wake looks the topic up again and dials again.
+  assert.equal(j.f.wake(), 1)
+  assert.deepEqual(sw.refreshed, [topic])
+  assert.deepEqual(sw.dialed, [pk, pk])
+  // Connected (hello from a friend): nothing to wake.
+  connect(sw, pk, { type: 'hello', name: 'Alex', publicKey: pk })
+  assert.equal(j.f.list()[0].online, true)
+  assert.equal(j.f.wake(), 0)
+  await j.f.removeFriend(pk)
+  assert.deepEqual(sw.undialed, [pk])
+  assert.equal(j.f.wake(), 0)
 })
