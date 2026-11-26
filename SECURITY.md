@@ -91,10 +91,15 @@ All files are GGUF (no pickle).
 
 **P2P.** Ed25519 identity per device. On Android it lives in the Keystore, on the iPhone in the
 Keychain (this device only, readable after the first unlock), moved there from `identity.json` at
-first launch: a read error turns friend
-features off instead of making a new identity, and Settings > Reset key comes after a warning. Connections from keys that are not friends are refused. Two
-message types only (`free_busy`, `note`). Free text that answers "when" passes a word allowlist, so a
-code read from an SMS cannot leave.
+first launch: a read error turns friend features off instead of making a new identity, and
+Settings > Reset key comes after a warning. Connections from keys that are not friends are refused.
+An invite opens the firewall only until it is used, for 10 minutes at most, or until the worker
+stops. A stranger must prove an open invite within 5 s or is cut, with at most 4 strangers at once
+and small buffers. Remove friend (phone Settings, Mac) drops the key at once: it is refused until a
+new invite. Two message types only (`free_busy`, `note`). Free text that answers "when" passes a
+word allowlist, so a code read from an SMS cannot leave. Checked on the iPhone 13 and the Seeker
+(2026-11-26): after a remove, asks and notes fail; re-pair works; an unused invite closes after
+10.5 min.
 
 **Wallet.** Sepolia testnet only. Android: AES-GCM key in the Android Keystore, user
 authentication required, opened by BiometricPrompt with a CryptoObject. Test sends are capped at
@@ -170,7 +175,6 @@ Planned in phase 1 or 2:
   the Seeker was freshly installed.
 - **Model swap between check and load** by a same-user attacker. Accepted for the prototype.
 - **Play policy.** SMS permissions and the Accessibility send need a decision per distribution channel.
-- **P2P.** No invite expiry (an unused invite keeps the firewall open for the session), a stranger
-  without a proof is not disconnected, no remove friend (so a rotated or lost key stays trusted by
-  friends until their list is edited), no size or rate limits.
+- **P2P.** A rotated or lost key stays trusted by each friend until that friend removes it. The
+  stranger cut-off is covered by unit tests only, not yet seen on a device.
 - **Lint and types.** `npm run check` type-checks core/ (strict off, 532 strict errors listed). Biome comes in phase 1.
