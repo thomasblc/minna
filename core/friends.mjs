@@ -221,7 +221,8 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       peer.send({ type: 'ask', id: reqId, intent, ...payload })
       const a = await answer
       // Only the typed answer crosses over: the name and any error are ours, never the peer's text.
-      return a ? { name: f.name, answer: typeof a.answer === 'string' ? a.answer.slice(0, 600) : null } : { error: `${f.name}'s Jarvis did not answer`, name: f.name }
+      // "when" as the friend's Jarvis understood it, filtered again here (day and time words only).
+      return a ? { name: f.name, answer: typeof a.answer === 'string' ? a.answer.slice(0, 600) : null, ...(typeof a.when === 'string' ? { when: whenToken(a.when) } : {}) } : { error: `${f.name}'s Jarvis did not answer`, name: f.name }
     },
     destroy: () => swarm.destroy()
   }

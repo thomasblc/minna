@@ -400,7 +400,7 @@ export default function App () {
     try {
       const l = await friendsBox.list()
       setFriendList(l.friends); setState('friends.count', l.friends.length); setState('friends.names', l.friends.map((f) => f.name).filter(Boolean)); ctx.current.tools = toolsNow(); ctx.current.friends = getState('friends.names', [])
-      for (const n of l.notes) add({ k: 'note', text: `${n.from}'s Jarvis: ${n.text}` })
+      for (const n of l.notes) { add({ k: 'note', text: `${n.from}'s Jarvis: ${n.text}` }); log(`FRIENDS note received (${hide(n.text)})`) }
     } catch {}
   }
   useEffect(() => { const t = setInterval(() => { if (friendsBox.started) refreshFriends() }, 20000); return () => clearInterval(t) }, [])
@@ -1077,22 +1077,67 @@ export default function App () {
       log('PROBE done')
       return
     }
-    // --friends-accept=<code>: pair with a Jarvis that made an invite (the Mac in tests), then ask it.
-    if (arg('friends-accept', '')) {
+    // The P2P test between two phones (debug only, needs a probe launch). Pairing, then what each side
+    // asks, every step timed. The invite code is a pairing secret: it goes into a file the test reads
+    // (adb on Android, devicectl on iOS) and is deleted once paired or after 10 minutes, never logged.
+    //   --friends-invite=<name>   make an invite for <name> (what this phone calls the other one)
+    //   --friends-accept=<code>   accept the other phone's invite; --friends-name=<name> names it here
+    //   --friends-when=<words>    then ask "free <words>?" (sent as typed, filtered by the other side)
+    //   --friends-say=<question>  then ask Jarvis in words ("Is iPhone free tomorrow at 3 pm?")
+    //   --friends-note=<text>     then send a note
+    //   --friends-stay=<s>        stay up that long afterwards, so the other phone can ask this one
+    if (arg('friends-invite', '') || arg('friends-accept', '')) {
+      const codeFile = new File(Platform.OS === 'android' && externalDir() ? 'file://' + externalDir() : Paths.document, 'friends-invite-code')
+      const dropCode = () => { try { if (codeFile.exists) codeFile.delete() } catch {} }
       try {
         const t0 = Date.now()
-        const who = await friendsBox.accept(decodeURIComponent(arg('friends-accept', '')))
-        log(`FRIENDS accepted ${who} in ${Date.now() - t0} ms`)
-        for (let i = 0; i < 12; i++) {
-          await new Promise((r) => setTimeout(r, 5000))
+        let name
+        if (arg('friends-invite', '')) {
+          name = decodeURIComponent(arg('friends-invite', ''))
+          const before = (await friendsBox.list()).friends.length
+          const code = await friendsBox.invite(name)
+          dropCode(); codeFile.create(); codeFile.write(code)
+          setTimeout(dropCode, 10 * 60e3)
+          log(`FRIENDS invite ready in ${Date.now() - t0} ms (${code.length} chars, in friends-invite-code)`)
+          for (let i = 0; i < 300; i++) {
+            await new Promise((r) => setTimeout(r, 1000))
+            if ((await friendsBox.list()).friends.length > before) break
+          }
+          dropCode()
+          log(`FRIENDS paired after ${Date.now() - t0} ms`)
+        } else {
+          name = await friendsBox.accept(decodeURIComponent(arg('friends-accept', '')), arg('friends-name', '') ? decodeURIComponent(arg('friends-name', '')) : null)
+          log(`FRIENDS accepted in ${Date.now() - t0} ms`)
+        }
+        const t1 = Date.now()
+        let online = false
+        for (let i = 0; i < 180 && !online; i++) {
           const l = await friendsBox.list()
           setState('friends.count', l.friends.length); ctx.current.tools = toolsNow()
-          log(`FRIENDS list ${JSON.stringify(l.friends)}${l.notes.length ? ` notes ${JSON.stringify(l.notes)}` : ''}`)
-          if (l.friends.some((f) => f.online)) break
+          online = l.friends.some((f) => f.name === name && f.online)
+          if (!online) await new Promise((r) => setTimeout(r, 1000))
         }
-        const q = arg('friends-ask', '') ? decodeURIComponent(arg('friends-ask', '')) : null
-        if (q) { const r = await ask(q, { quiet: true }); log(`PROBE ask ${hide(JSON.stringify(q))} -> ${r.ms} ms, tools ${(r.calls || []).map((c) => c.name).join(',') || 'none'} | ${hide(JSON.stringify(String(r.reply).slice(0, 200)))}`) }
+        log(`FRIENDS ${online ? `online after ${Date.now() - t1} ms` : 'not online after 180 s'} (${Date.now() - t0} ms since start)`)
+        await refreshFriends()
+        if (arg('friends-when', '')) {
+          const t = Date.now()
+          const r = await friendsBox.ask(name, 'free_busy', { when: decodeURIComponent(arg('friends-when', '')) })
+          log(`FRIENDS ask free_busy in ${Date.now() - t} ms -> ${r?.error ? `error ${r.error}` : `answer ${JSON.stringify(r?.answer)}, understood as ${JSON.stringify(r?.when)}`}`)
+        }
+        if (arg('friends-say', '')) {
+          const q = decodeURIComponent(arg('friends-say', ''))
+          const r = await ask(q, { quiet: true })
+          log(`FRIENDS say -> ${r.ms} ms, tools ${(r.calls || []).map((c) => c.name).join(',') || 'none'}${r.direct ? ' (code)' : ''} | ${hide(JSON.stringify(String(r.reply).slice(0, 200)))}`)
+        }
+        if (arg('friends-note', '')) {
+          const t = Date.now()
+          const r = await friendsBox.ask(name, 'note', { text: decodeURIComponent(arg('friends-note', '')) })
+          log(`FRIENDS note in ${Date.now() - t} ms -> ${r?.error ? `error ${r.error}` : r?.answer}`)
+        }
+        const stay = Number(arg('friends-stay', '0')) || 0
+        for (let i = 0; i < stay / 5; i++) { await new Promise((r) => setTimeout(r, 5000)); await refreshFriends() }
       } catch (e) { log(`FRIENDS failed ${e?.message || e}`) }
+      dropCode()
       log('PROBE done')
       return
     }
