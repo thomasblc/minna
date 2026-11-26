@@ -391,6 +391,8 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
             if (r.c?.emails.length) { recips = r.c.emails; whom = ` to ${r.c.name}`; contactName = r.c.name } else { toName = String(to).trim(); whom = ` to ${toName}` }
           }
         }
+        // Counts only (no names, no addresses): what the Sent search was given.
+        log(`MAIL sent search: ${recips?.length || 0} contact address(es), name ${toName ? 'yes' : 'no'}, topic ${about ? 'yes' : 'no'}`)
         const got = await mail.read({ sent: true, to: recips, toName, about, limit: 5 })
         if (got?.noSentBox) return { text: 'This email account has no Sent mailbox Jarvis can read. Tell the user.' }
         const list = (got || []).map((m) => ({ ...m, at: new Date(m.at) }))

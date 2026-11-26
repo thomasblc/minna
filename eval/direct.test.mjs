@@ -121,3 +121,10 @@ test('runTurn says whether something others wrote was read, and who wrote it', a
   const w = await runTurn({ sdk: noModel, modelId: 'x', toolbox: box([]), text: 'Will it rain in Rome?', ctx: ctx() })
   assert.equal(w.fromContent, false)
 })
+
+test('two contacts match a plain look-up: our code asks which one, no model step', async () => {
+  const toolbox = { async run () { return { text: '2 contacts match "Paul": Paul Weber, Paul Martin. Ask the user which one.', options: ['Paul Weber', 'Paul Martin'] } } }
+  const r = await runTurn({ sdk: noModel, modelId: 'x', toolbox, text: 'Did Paul send me the invoice?', ctx: { ...ctx(), tools: [...TOOLS, 'read_emails'] } })
+  assert.equal(r.reply, 'Which one: Paul Weber or Paul Martin?')
+  assert.deepEqual(r.options, ['Paul Weber', 'Paul Martin'])
+})

@@ -370,6 +370,15 @@ async function runTurnInner ({ sdk, modelId, toolbox, text, history = [], ctx, e
         if (r.error || !r.done?.en || r.options?.length > 1 || ORDERS.test(r.text || '')) break
       }
       const ok = ran.length === direct.length && ran.every(({ r }) => !r.error && r.done?.en && !(r.options?.length > 1) && !ORDERS.test(r.text || ''))
+      // Several contacts match the name: our code asks which one, as the model path does (a model step
+      // here only reached the same question 30 s later).
+      const pick = !ok && direct.length === 1 && ran.length === 1 && !ran[0].r.error && ran[0].r.options?.length > 1 && !ORDERS.test(ran[0].r.text || '') ? ran[0].r.options : null
+      if (pick) {
+        ctx.trace?.(`direct ${direct[0].name}: several contacts, asked by code`)
+        const { c, r, ms } = ran[0]
+        emit({ t: 'tool', name: c.name, args: c.args, tier: tierOf(c.name), text: r.text, error: false, ms })
+        return { reply: pick.length <= 3 ? `Which one: ${pick.join(' or ')}?` : `Which one: ${pick.slice(0, 3).join(', ')} or someone else?`, options: pick, calls: [{ name: c.name, args: c.args, tier: tierOf(c.name), text: r.text, ms }], toolsShown: [c.name], ms: performance.now() - t0, steps: 0, tokens: 0, direct: true }
+      }
       ctx.trace?.(`direct ${direct.map((c) => c.name).join(',')}: ${ok ? 'answered by code' : 'handed to the model'}`)
       if (ok) {
         const calls = []

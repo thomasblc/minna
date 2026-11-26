@@ -146,7 +146,7 @@ export function createMailAccount ({ store, encrypt = null, decrypt = null, reus
         const pick = uids.sort((a, b) => a - b).slice(-limit)
         // The newest is shown whole on its card; the others are one line each: their headers and the
         // start of the text are enough (a whole message is often 50 KB or more).
-        const got = [...await m.fetch(pick.slice(0, -1), { text: 3072 }), ...await m.fetch(pick.slice(-1), { text: 32768 })]
+        const got = [...await m.fetch(pick.slice(0, -1), { text: 2048 }), ...await m.fetch(pick.slice(-1), { text: 16384 })]
         return got.map((g) => {
           const p = parseMessage(g.raw)
           return { at: p.date || g.date, from: p.from.name || p.from.address, address: p.from.address, to: p.to?.name || p.to?.address || '', toAddress: p.to?.address || '', subject: p.subject, text: p.text, read: g.seen }
