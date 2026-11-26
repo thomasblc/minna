@@ -163,6 +163,9 @@ Planned in phase 1 or 2:
 - **iOS wallet vault** is not built (no Keychain code).
 - **Secrets at rest.** The P2P key is plain JSON on the Mac (mode 0600). iOS app state is in
   UserDefaults. Fix: Keychain, file protection classes, Mac data out of the source folder.
+- **iPhone 13 P2P key in old backups.** From 2026-11-17 to 2026-11-26 the key was plain JSON in a
+  folder that was still backed up, and the Keychain migration kept the same key. Fix: Reset key
+  once, then pair the Mac friend again (Thomas's call).
 - **Model swap between check and load** by a same-user attacker. Accepted for the prototype.
 - **Play policy.** SMS permissions and the Accessibility send need a decision per distribution channel.
 - **P2P.** No invite expiry, no remove friend, no size or rate limits.
