@@ -176,5 +176,8 @@ Planned in phase 1 or 2:
 - **Model swap between check and load** by a same-user attacker. Accepted for the prototype.
 - **Play policy.** SMS permissions and the Accessibility send need a decision per distribution channel.
 - **P2P.** A rotated or lost key stays trusted by each friend until that friend removes it. The
-  stranger cut-off is covered by unit tests only, not yet seen on a device.
+  stranger cut-off is covered by unit tests only, not yet seen on a device. A steady flood of fresh
+  keys can delay a pairing until the invite expires (no ban). Refused keys stay in Hyperswarm's peer
+  map for the session. Removing a friend also closes invites sent to other people. If the inviter's
+  first hello is lost, the user pairs once more.
 - **Lint and types.** `npm run check` type-checks core/ (strict off, 532 strict errors listed). Biome comes in phase 1.
