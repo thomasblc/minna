@@ -3,6 +3,7 @@ import ExpoModulesCore
 import MapKit
 import UIKit
 import os
+import Security
 
 public class JarvisNativeModule: Module {
   public func definition() -> ModuleDefinition {
@@ -15,7 +16,16 @@ public class JarvisNativeModule: Module {
     // and generated images. None of it may reach an iCloud or device backup: the folder itself is
     // excluded, which covers everything in it. Logs from before the move to Caches go at first launch.
     OnCreate {
-      if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first { JarvisLog.noBackup(docs) }
+      if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+        JarvisLog.noBackup(docs)
+        // Read back, so a test sees the flag on the phone. A child reports only its own flag: false on
+        // kv-cache still means not backed up, since its parent folder is excluded.
+        let flag = { (u: URL) -> String in
+          guard FileManager.default.fileExists(atPath: u.path) else { return "absent" }
+          return (try? u.resourceValues(forKeys: [.isExcludedFromBackupKey]))?.isExcludedFromBackup.map { String($0) } ?? "unknown"
+        }
+        JarvisLog.write("BACKUP excluded: Documents \(flag(docs)), .qvac/kv-cache \(flag(docs.appendingPathComponent(".qvac/kv-cache")))")
+      }
       JarvisLog.dropOld()
     }
 
@@ -31,6 +41,15 @@ public class JarvisNativeModule: Module {
     // load and refuses a file that does not match. Streamed in 4 MB chunks: a 2 GB model never sits
     // in memory, which a 4 GB iPhone could not afford.
     AsyncFunction("fileSha256") { (path: String) -> String? in JarvisHash.sha256(path) }.runOnQueue(.global(qos: .userInitiated))
+
+    // The friends identity (JSON of the P2P key pair) in the Keychain, readable after the first unlock
+    // because friends' questions arrive in the background.
+    // Load: the JSON; null only when none was ever kept; REJECTS when one is kept but cannot be read
+    // (a read error must never lead to a new identity, which would end every pairing).
+    // Save: null when saved, else a short reason, never throws. Without replace it refuses to
+    // overwrite a kept identity; replace is only Settings > Reset key, after a warning.
+    AsyncFunction("p2pIdentityLoad") { () throws -> String? in try JarvisKeys.load() }
+    AsyncFunction("p2pIdentitySave") { (json: String, replace: Bool) -> String? in JarvisKeys.save(json, replace: replace) }
 
     // phys_footprint is the number jetsam uses to kill the app; os_proc_available_memory is
     // how much more iOS will let it take before that happens.
@@ -410,5 +429,61 @@ enum JarvisHash {
       if !more { break }
     }
     return hash.finalize().map { String(format: "%02x", $0) }.joined()
+  }
+}
+
+// One Keychain generic password: this device only (never in iCloud Keychain or a backup restored to
+// another phone), no biometric, readable after the first unlock. SecItemUpdate replaces the stored
+// value in one step, so a crash never leaves half an identity.
+struct JarvisKeysError: LocalizedError {
+  let errorDescription: String?
+  init(_ m: String) { errorDescription = m }
+}
+
+enum JarvisKeys {
+  static let base: [String: Any] = [
+    kSecClass as String: kSecClassGenericPassword,
+    kSecAttrService as String: "jarvis.p2p-identity",
+    kSecAttrAccount as String: "identity"
+  ]
+  static let alreadyKept = "An identity is already kept on this phone."
+
+  // nil only when nothing was ever kept; throws on a read error (locked before the first unlock,
+  // any Keychain error) or on bytes that are not the {publicKey, secretKey} JSON.
+  static func load() throws -> String? {
+    var q = base
+    q[kSecReturnData as String] = true
+    q[kSecMatchLimit as String] = kSecMatchLimitOne
+    var out: CFTypeRef?
+    let s = SecItemCopyMatching(q as CFDictionary, &out)
+    if s == errSecItemNotFound { return nil }
+    guard s == errSecSuccess else { throw JarvisKeysError("The friends identity could not be read (keychain error \(s)).") }
+    guard let d = out as? Data, let json = String(data: d, encoding: .utf8),
+          let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+          obj["publicKey"] is String, obj["secretKey"] is String
+    else { throw JarvisKeysError("The friends identity kept on this phone is damaged.") }
+    return json
+  }
+
+  static func save(_ json: String, replace: Bool) -> String? {
+    guard let d = json.data(using: .utf8), !d.isEmpty else { return "empty identity" }
+    let attrs: [String: Any] = [
+      kSecValueData as String: d,
+      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    ]
+    var add = base
+    for (k, v) in attrs { add[k] = v }
+    if !replace {
+      // SecItemAdd refuses a duplicate itself: two saves at once cannot both win.
+      let s = SecItemAdd(add as CFDictionary, nil)
+      if s == errSecDuplicateItem { return alreadyKept }
+      return s == errSecSuccess ? nil : "keychain error \(s)"
+    }
+    var s = SecItemUpdate(base as CFDictionary, attrs as CFDictionary)
+    if s == errSecItemNotFound {
+      s = SecItemAdd(add as CFDictionary, nil)
+      if s == errSecDuplicateItem { s = SecItemUpdate(base as CFDictionary, attrs as CFDictionary) }
+    }
+    return s == errSecSuccess ? nil : "keychain error \(s)"
   }
 }
