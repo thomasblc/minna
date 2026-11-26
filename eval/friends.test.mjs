@@ -385,6 +385,20 @@ test('a friend cannot nag: a new contact request only a minute after the last on
   assert.equal(got.requests.length, 2)
   B.respondContact(got.requests[1].requestId, null); await p2
   let refused = 0
-  for (let i = 0; i < 12; i++) { const r = await A.ask('Alex', 'free_slots', { when: 'tomorrow' }); if (!r.slots.length) refused++ }
+  for (let i = 0; i < 12; i++) { const r = await A.ask('Alex', 'free_slots', { when: 'tomorrow' }); if (r.error) refused++ }
   assert.ok(refused >= 2)
+})
+
+test('a friend flooding asks: refused past 10 a minute, cut past 30, and the bookkeeping stays small', async () => {
+  const k = hcrypto.keyPair(); const pk = k.publicKey.toString('hex')
+  const a = jarvis('A', [{ name: 'Alex', publicKey: pk, topic: 'aa' }])
+  const sent = []
+  const conn = connect(a.swarm(), pk, { type: 'hello', name: 'X', publicKey: pk, proofs: [] })
+  conn.write = (x) => sent.push(JSON.parse(String(x)))
+  const lines = Array.from({ length: 5000 }, (_, i) => JSON.stringify({ type: 'ask', id: `r${i}`, intent: 'free_busy', when: 'tomorrow' })).join('\n') + '\n'
+  const t = Date.now()
+  conn.emit('data', Buffer.from(lines))
+  assert.ok(Date.now() - t < 2000)
+  assert.equal(conn.destroyed, true)
+  assert.ok(sent.filter((m) => m.refused).length <= 20)
 })

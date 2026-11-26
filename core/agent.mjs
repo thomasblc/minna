@@ -220,10 +220,12 @@ function rememberFriend (ctx, name, args, now = new Date()) {
   // The day part as said, clock times out ("next friday", "on saturday", "december 4"). Only the
   // relative words become a weekday; a "when" with no day ("now", "soon") keeps no day.
   const phrase = w.replace(/\b(?:at |from |around )?\d{1,2}(?::\d{2})? ?(?:am|pm|h)\b|\b(?:at |from |around )?\d{1,2}:\d{2}\b/g, ' ').replace(/\s+/g, ' ').replace(/\s+(?:at|from|around)$/, '').trim()
-  const hasDay = WEEK.some((d) => phrase.includes(d)) || /\b(january|february|march|april|may|june|july|august|september|october|november|december)\b|\b\d{4}-\d{2}-\d{2}\b|\bthe \d{1,2}(?:st|nd|rd|th)?\b/.test(phrase)
+  // Only a plain day form is kept (the model wrote args.when, and the day is later given to the date
+  // check as said): "on friday", "next friday", "december 4", "2026-12-04".
+  const plain = phrase.match(/^(?:on |this )?(?<w>sunday|monday|tuesday|wednesday|thursday|friday|saturday)(?: (?:morning|afternoon|evening|night))?$|^next (?<n>sunday|monday|tuesday|wednesday|thursday|friday|saturday)$|^(?:on )?(?<m>january|february|march|april|may|june|july|august|september|october|november|december) (?<d>\d{1,2})$|^(?<iso>\d{4}-\d{2}-\d{2})$/)?.groups
   ctx.lastDay = /\b(tomorrow|tmrw)\b/.test(phrase) ? `on ${WEEK[(now.getDay() + 1) % 7]}`
     : /\b(today|tonight|this (?:morning|afternoon|evening))\b/.test(phrase) ? `on ${WEEK[now.getDay()]}`
-      : hasDay ? phrase.slice(0, 40) : null
+      : plain ? (plain.w ? `on ${plain.w}` : plain.n ? `next ${plain.n}` : plain.m ? `${plain.m} ${plain.d}` : plain.iso) : null
 }
 // The friend and day of this conversation, if still fresh.
 const friendContext = (ctx, now = new Date()) => (ctx.lastFriendAt && now.getTime() - ctx.lastFriendAt < CONTEXT_MS ? { lastFriend: ctx.lastFriend, lastDay: ctx.lastDay } : { lastFriend: null, lastDay: null })

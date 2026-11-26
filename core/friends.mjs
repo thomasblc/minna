@@ -177,7 +177,13 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   const CONTACT_COOLDOWN_MS = 60e3
   const askTimes = new Map() // publicKeyHex -> times of recent asks
   const lastContact = new Map() // publicKeyHex -> when its last contact request ended
-  const tooMany = (pk) => { const t = now(); const recent = (askTimes.get(pk) || []).filter((x) => t - x < 60e3); recent.push(t); askTimes.set(pk, recent); return recent.length > ASK_MAX }
+  // Asks in the last minute from this friend (bounded: never more than 3 x ASK_MAX + 1 kept).
+  const asksLastMinute = (pk) => {
+    const t = now(); const recent = (askTimes.get(pk) || []).filter((x) => t - x < 60e3)
+    if (recent.length <= 3 * ASK_MAX) recent.push(t)
+    askTimes.set(pk, recent)
+    return recent.length
+  }
   // The user's answer to a contact request: a valid email (Share) or null (Don't share, or expired).
   const answerContact = (requestId, email) => {
     const r = contactRequests.get(requestId)
@@ -301,7 +307,12 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     }
     if (!known(pk)) return
     // Too many questions from one friend in a minute: refused without a word (and no chat line).
-    if (msg.type === 'ask' && tooMany(pk)) { send({ type: 'answer', id: msg.id, intent: msg.intent, refused: true }); return }
+    if (msg.type === 'ask') {
+      const n = asksLastMinute(pk)
+      // Far past the limit: the connection is cut (the friend's Jarvis reconnects later).
+      if (n > 3 * ASK_MAX) { (kill || (() => conn?.destroy?.()))(); return }
+      if (n > ASK_MAX) { send({ type: 'answer', id: msg.id, intent: msg.intent, refused: true }); return }
+    }
     if (msg.type === 'ask' && msg.intent === 'free_busy') {
       const when = whenToken(msg.when)
       const slots = busy(when)
@@ -443,6 +454,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       // Only the typed answer crosses over: the name and any error are ours, never the peer's text.
       // "when" as the friend's Jarvis understood it, filtered again here (day and time words only).
       if (!a) return { error: `${f.name}'s Jarvis did not answer`, name: f.name }
+      if (a.refused === true) return { error: `${f.name}'s Jarvis asked to wait a minute`, name: f.name }
       // Only typed, checked fields cross: times for free_slots, one valid email for contact_request.
       if (intent === 'free_slots') return { name: f.name, slots: validSlots(a.slots), ...(typeof a.when === 'string' ? { when: whenToken(a.when) } : {}) }
       if (intent === 'contact_request') return { name: f.name, email: a.shared === true ? validEmail(a.email) : null }
