@@ -39,21 +39,31 @@ function localBrain () {
   try { return new File('file://' + `${externalDir()}/brain/${Q40}`).exists ? Q40 : null } catch { return null }
 }
 
+let brainFile = null
+/** The name of the brain file loaded (checked against the manifest), or null. */
+export const loadedBrainFile = () => brainFile
+
 export const FEATURES = {
   brain: {
     label: 'Brain',
     detail: 'BotPsy 0.8B',
     required: true,
     needMB: 450,
-    load: async () => sdk.loadModel({
+    load: async () => {
       // getState('brain.file'): another published BotPsy file, for speed tests (--brain=<file>).
       // Checked against core/model-manifest.mjs first: a file with the wrong hash is deleted, never loaded.
-      modelSrc: localBrain() ? await verifiedLocal(`${externalDir()}/brain/${localBrain()}`) : await verifiedModel(MODELS[getState('brain.file')]?.repo ? getState('brain.file') : 'botpsy-0.8b-q4_k_m-imat.gguf', progress('brain')),
+      const src = localBrain() ? await verifiedLocal(`${externalDir()}/brain/${localBrain()}`) : await verifiedModel(MODELS[getState('brain.file')]?.repo ? getState('brain.file') : 'botpsy-0.8b-q4_k_m-imat.gguf', progress('brain'))
+      // The checked file's name (its bytes are the manifest's): App.js keeps the primed prompt across
+      // an app update, when the SDK's model id changes with the path but the file is the same.
+      brainFile = src.split('/').pop().replace(/^[0-9a-f]{16}_/, '')
+      return sdk.loadModel({
+      modelSrc: src,
       modelType: 'llm',
       // Every layer on the GPU: measured 44 tok/s on an iPhone 13, against 22 with the default placement.
       modelConfig: { ctx_size: 8192, tools: true, ...llmPlace(), cache_share_across_keys: true },
       onProgress: progress('brain')
-    })
+      })
+    }
   },
   ears: {
     label: 'Listening',

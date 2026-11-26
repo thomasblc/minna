@@ -26,7 +26,7 @@ import { spanText } from '../../core/when.mjs'
 import { lookup as mailLookup } from '../../core/mail/account.mjs' // pure JS: presets + Thunderbird's database
 import { secureScreen, vaultStatus, vaultStore, vaultOpen, vaultDrop, memory, launchArgs, log, getState, setState, sendSms, takeAssist, onAssist, insets, externalDir, sendWhatsApp, senderReady, openSenderSettings, notificationAccess, openNotificationAccess, testCalendar, calendars, calCreate, calEvent, calUpdate, calCancel, calEvents, contactSave, contactRead, contactDelete, calAccess, clearLog, p2pIdentityLoad, p2pIdentitySave } from 'jarvis-native'
 import { Directory, Paths } from 'expo-file-system'
-import { FEATURES, PROFILE, load, unload, use, prepare, setStandby, onDemand, onChange, getStatus, modelId, setEnabled, enabled, recoverFromCrash } from './features'
+import { FEATURES, PROFILE, load, unload, use, prepare, setStandby, onDemand, onChange, getStatus, modelId, setEnabled, enabled, recoverFromCrash, loadedBrainFile } from './features'
 import { walletBalances, createPhoneToolbox, locateQuietly, forgetContacts } from './toolbox'
 import { debugLogSwitch, contentOn, hide } from './logcontent'
 import * as bare from 'jarvis-bare'
@@ -529,13 +529,22 @@ export default function App () {
     // After a launch: the prefixes primed before, when their cache file is still on disk for this model.
     if (PROMPT_DAY && ctx.current.cache && !Object.keys(ctx.current.cache.ready).length) {
       const saved = Object.entries(getState('prefix.ready', {}) || {})
+      // The SDK names a model by a hash of its path: after an app update on iOS the path (and the
+      // name) changes while the file is the same. Same checked file: the saved prompt is moved under
+      // the new name instead of reading the whole prompt again (6 s on the iPhone, 20 s on the Seeker).
+      const before = getState('prefix.model', null) // { id, file }
+      const sameFile = before && before.id !== id && before.file && before.file === loadedBrainFile()
       let keyDirs = 0
       for (const [k, key] of saved) {
         try {
-          if (new Directory(Paths.document, '.qvac', 'kv-cache', key).exists) keyDirs++
+          const dir = new Directory(Paths.document, '.qvac', 'kv-cache', key)
+          if (dir.exists) keyDirs++
+          const old = sameFile && /^[0-9a-f]{6,32}$/.test(String(before.id)) ? new Directory(Paths.document, '.qvac', 'kv-cache', key, String(before.id)) : null
+          if (old?.exists && !new Directory(Paths.document, '.qvac', 'kv-cache', key, id).exists) { old.rename(id); log('PRIME moved the saved prompt to the new model name') }
           if (new Directory(Paths.document, '.qvac', 'kv-cache', key, id).exists) ctx.current.cache.ready[k] = key
-        } catch {}
+        } catch (e) { log(`PRIME move failed ${e?.message || e}`) }
       }
+      if (loadedBrainFile()) setState('prefix.model', { id, file: loadedBrainFile() })
       // Names and counts only (hashes of the prompt, not its text).
       log(`PRIME ${Object.keys(ctx.current.cache.ready).length ? `kept ${Object.keys(ctx.current.cache.ready).length} from disk` : 'nothing kept'}: ${saved.length} saved, ${keyDirs} on disk, model ${String(id).slice(0, 8)}`)
     }
