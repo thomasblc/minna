@@ -8,13 +8,13 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { directCalls, directAction } from '../core/intent.mjs'
+import { directCalls, directAction, friendBooking } from '../core/intent.mjs'
 import { effectOf } from '../core/tools.mjs'
 import { CASES } from './cases.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 // The Android phone's tools (eval/run.mjs ANDROID_TOOLS).
-const TOOLS = ['get_weather', 'get_location', 'web_search', 'find_contact', 'upcoming_birthdays', 'send_message', 'get_directions', 'generate_image', 'look_at_photo', 'read_emails', 'send_email', 'ask_friend_availability', 'read_messages', 'look_at_screen', 'read_calendar', 'create_event', 'change_event', 'save_contact', 'wallet_balance', 'send_crypto']
+const TOOLS = ['friend_free_slots', 'get_weather', 'get_location', 'web_search', 'find_contact', 'upcoming_birthdays', 'send_message', 'get_directions', 'generate_image', 'look_at_photo', 'read_emails', 'send_email', 'ask_friend_availability', 'read_messages', 'look_at_screen', 'read_calendar', 'create_event', 'change_event', 'save_contact', 'wallet_balance', 'send_crypto']
 const NOW = new Date(2026, 10, 26, 10, 0) // a Thursday
 const route = (say) => directCalls(say, { tools: TOOLS, now: NOW })
 
@@ -97,4 +97,18 @@ test('a friend\'s Jarvis by name, only for a name on the friends list', () => {
   assert.deepEqual(directCalls('Is Marc busy on Friday', { tools: T, friends: ['Marc'] }), [{ name: 'ask_friend_availability', args: { friend: 'Marc', when: 'on Friday' } }])
   assert.equal(directCalls('Is Sarah free tomorrow?', { tools: T, friends: ['Marc'] }), null)
   assert.equal(directCalls('Is Marc free tomorrow and text him', { tools: T, friends: ['Marc'] }), null)
+})
+
+test('when a friend is free, then booking with them, in the conversation\'s context', () => {
+  const T = [...TOOLS, 'ask_friend_availability']
+  const F = ['Alex']
+  assert.deepEqual(directCalls('When is Alex free tomorrow?', { tools: T, friends: F }), [{ name: 'friend_free_slots', args: { friend: 'Alex', when: 'tomorrow' } }])
+  assert.deepEqual(directCalls('When is he free?', { tools: T, friends: F, lastFriend: 'Alex', lastDay: 'tomorrow' }), [{ name: 'friend_free_slots', args: { friend: 'Alex', when: 'tomorrow' } }])
+  assert.equal(directCalls('When is he free?', { tools: T, friends: F }), null) // nobody to refer to
+  assert.equal(directCalls('When is Sarah free tomorrow?', { tools: T, friends: F }), null) // not a friend
+  const ctx = { tools: T, friends: F, lastFriend: 'Alex', lastDay: 'tomorrow' }
+  assert.deepEqual(friendBooking('Book 5 pm with Alex and send him an invite', ctx), [{ name: 'create_event', args: { title: 'Meet Alex', when: 'tomorrow at 5 pm', people: ['Alex'] } }])
+  assert.deepEqual(friendBooking('ok 5 pm, send Alex an invitation', ctx), [{ name: 'create_event', args: { title: 'Meet Alex', when: 'tomorrow at 5 pm', people: ['Alex'] } }])
+  assert.equal(friendBooking('Book 5 pm with Bob and send him an invite', ctx), null)
+  assert.equal(friendBooking('Book 5 pm with Alex and send him an invite', { ...ctx, lastDay: null }), null) // which day?
 })

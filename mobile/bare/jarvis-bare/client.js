@@ -21,6 +21,7 @@ export const friendsInvite = (name) => call('friendsInvite', { name })
 export const friendsAccept = (code, name) => call('friendsAccept', { code, name })
 export const friendsRemove = (publicKey) => call('friendsRemove', { publicKey })
 export const friendsRename = (publicKey, name) => call('friendsRename', { publicKey, name })
+export const friendsRespondContact = (requestId, email) => call('friendsRespondContact', { requestId, email })
 export const friendsAsk = (friend, intent, payload, ms) => call('friendsAsk', { friend, intent, payload, ms })
 // The wallet (test network): the recovery phrase comes from the vault for this one call only.
 export const walletCreate = (net = 'sepolia') => call('walletCreate', { net })

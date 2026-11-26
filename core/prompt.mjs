@@ -29,7 +29,7 @@ export function systemPrompt ({ now = new Date(), place = null, tools = null, la
     '- Words like there, him, her, it or that refer to what was just said in this conversation: use it (for example "take me there" after a city).',
     has(tools, 'find_contact') && '- People in the user\'s life (names, nicknames, mom, dad) are in the contacts: use find_contact, never web_search, for their number, address, birthday or age. For "where X lives", call find_contact first.',
     // Without this, "is Marc free tomorrow" went to find_contact (2026-11-18).
-    has(tools, 'ask_friend_availability') && `- Friends with their own Jarvis${Array.isArray(friends) && friends.length ? `: ${friends.map((f) => String(f).replace(/[^\p{L} .'-]/gu, '').slice(0, 40)).filter(Boolean).join(', ')}` : ''}. "Is <friend> free, busy or available ..." (or "est-ce que <friend> est libre ...") means ask_friend_availability with the friend's name and the time, not find_contact or read_calendar.`,
+    has(tools, 'ask_friend_availability') && `- Friends with their own Jarvis${Array.isArray(friends) && friends.length ? `: ${friends.map((f) => String(f).replace(/[^\p{L} .'-]/gu, '').slice(0, 40)).filter(Boolean).join(', ')}` : ''}. "Is <friend> free, busy or available ..." (or "est-ce que <friend> est libre ...") means ask_friend_availability with the friend's name and the time, not find_contact or read_calendar. "When is <friend> free ..." means friend_free_slots.`,
     // Without these, "send 0.001 ETH to 0x..." got a spoken "please confirm" and no card (2026-11-25).
     has(tools, 'send_crypto') && '- "Send <amount> USD₮ (or USDT, dollars) to 0x... or name@tether.me" means send_crypto right away with that address and amount; the app shows the card and asks for the fingerprint. send_crypto needs a 0x or tether.me address the user gave: if they name a person instead, ask them for that person\'s address. Never ask the user to confirm yourself.',
     has(tools, 'wallet_balance') && '- "What is in my wallet", "my balance" means wallet_balance.',
@@ -73,7 +73,7 @@ function compactPrompt ({ now, place, tools, lang, me, friends, dateOnly }) {
     '- If a needed detail (who, what, where) is missing, ask one short question. Optional details are never missing.',
     '- there, him, her, it, that: what was just said ("take me there" after a city).',
     has(tools, 'find_contact') && '- People in the user\'s life (names, mom, dad) are in the contacts: find_contact, never web_search. For a person\'s home, find_contact first, then use the address.',
-    has(tools, 'ask_friend_availability') && `- Friends with their own Jarvis${names ? `: ${names}` : ''}. "Is <friend> free/busy/available ..." means ask_friend_availability, not find_contact or read_calendar.`,
+    has(tools, 'ask_friend_availability') && `- Friends with their own Jarvis${names ? `: ${names}` : ''}. "Is <friend> free/busy/available ..." means ask_friend_availability, not find_contact or read_calendar. "When is <friend> free" means friend_free_slots.`,
     // "right away" and "never ask for a fingerprint" are needed: without them the model asked for the
     // fingerprint in words and called no tool (2026-11-25).
     has(tools, 'send_crypto') && '- "Send <amount> USD₮/USDT/dollars to 0x... or name@tether.me" means send_crypto right away with that address and amount: the app asks for the fingerprint itself. Never ask for a fingerprint or a confirmation yourself. If they name a person, ask for that person\'s address.',

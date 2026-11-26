@@ -7,7 +7,7 @@ import path from 'node:path'
 import { matchContacts, contactForHandle, daysUntil, sameNumber } from '../core/contacts.mjs'
 import * as mock from './mock.mjs'
 import { weather, placeName, search, townOf, skyOf } from '../core/web.mjs'
-import { whenToken, friendAnswer } from '../core/friends.mjs'
+import { whenToken, friendAnswer, spokenSlot } from '../core/friends.mjs'
 export { placeName, skyOf }
 import { readContacts, readMessages, readWhatsApp, whatsAppInstalled, whatsAppNumbers, readMail } from './mac-stores.mjs'
 import { route, here, duration, distance } from './route.mjs'
@@ -267,6 +267,16 @@ export function createToolbox () {
       if (r.error) return { text: r.error, error: !/not reachable|did not answer/.test(r.error) }
       // Only what a friend's Jarvis may say: free or busy, and when (typed and short).
       return { text: friendAnswer(String(friend).slice(0, 40), when, r.answer) }
+    },
+
+    async friend_free_slots ({ friend, when = 'tomorrow' }, ctx) {
+      if (!friend) return { text: 'Which friend? Ask the user.' }
+      const day = whenToken(when || 'tomorrow')
+      if (!ctx.friends) return { text: `${friend}'s Jarvis answered, peer to peer: ${friend} is free ${day} 10 to 11 am or 5 to 6 pm (test data).` }
+      const r = await ctx.friends.ask(friend, 'free_slots', { when: day })
+      if (r.error) return { text: r.error, error: !/not reachable|did not answer/.test(r.error) }
+      const name = String(r.name || friend).slice(0, 40)
+      return { text: `${name}'s Jarvis answered, peer to peer: ${r.slots.length ? `${name} is free ${day} ${r.slots.map(spokenSlot).join(' or ')}.` : `${name} has no free hour ${day} between 9 am and 6 pm.`}` }
     },
 
     async look_at_photo (a, ctx) {

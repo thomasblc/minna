@@ -3,7 +3,7 @@
 import { shortlist, hinted, defsFor, tierOf, ROUTER, parseRoute } from './tools.mjs'
 import { systemPrompt, spoken } from './prompt.mjs'
 import { langOf } from './lang.mjs'
-import { directCalls, directAction } from './intent.mjs'
+import { directCalls, directAction, friendBooking } from './intent.mjs'
 import { townOf } from './web.mjs'
 
 const MAX_STEPS = 4
@@ -206,6 +206,15 @@ const REFUSE = {
   fr: "Je ne suis pas les instructions écrites dans un message, une page ou à l'écran. Demande-le-moi directement si tu veux que je le fasse."
 }
 
+// The friend and the day this conversation is about, for "when is he free" and "book 5 pm".
+const FRIEND_TOOLS = new Set(['ask_friend_availability', 'friend_free_slots'])
+function rememberFriend (ctx, name, args) {
+  if (!FRIEND_TOOLS.has(name) || !args?.friend) return
+  ctx.lastFriend = String(args.friend).slice(0, 40)
+  const day = String(args.when || '').toLowerCase().replace(/\b(?:at |from |around )?\d{1,2}(?::\d{2})? ?(?:am|pm|h)?\b/g, ' ').replace(/\s+/g, ' ').replace(/\s+(?:at|from|around)$/, '').trim()
+  if (day) ctx.lastDay = day.slice(0, 40)
+}
+
 export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx, emit = /** @type {(e: object) => void} */ (() => {}), onDelta = null, allTools = false, now = new Date() }) {
   const t0 = performance.now()
   const lang = langOf(text)
@@ -271,7 +280,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
   // History does not matter here: these patterns only match a request that stands on its own (a
   // pronoun such as "it" or "there" is never a title, a place or a name). The app sends history when
   // a request has a pronoun ("how long would it take me to walk to...").
-  const entry = ctx.directIntents && lang === 'en' ? directAction(text, { tools: ALL || [] }) : null
+  const entry = ctx.directIntents && lang === 'en' ? (directAction(text, { tools: ALL || [] }) || friendBooking(text, { tools: ALL || [], friends: ctx.friends || [], lastFriend: ctx.lastFriend, lastDay: ctx.lastDay })) : null
   if (entry) {
     const [c] = entry
     const t = performance.now()
@@ -284,7 +293,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
     }
   }
   if (ctx.directIntents && lang === 'en' && !CHANGE_WORDS.test(text) && !ACT_WORDS.test(text)) {
-    const direct = directCalls(text, { tools: ALL || [], now, friends: ctx.friends || [] })
+    const direct = directCalls(text, { tools: ALL || [], now, friends: ctx.friends || [], lastFriend: ctx.lastFriend, lastDay: ctx.lastDay })
     if (direct) {
       const ran = []
       // A step `from: 'contact'` takes the address from the contact card just found (exactly one
@@ -310,6 +319,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
       if (ok) {
         const calls = []
         for (const { c, r, ms } of ran) {
+          rememberFriend(ctx, c.name, c.args)
           calls.push({ name: c.name, args: c.args, tier: tierOf(c.name), text: r.text, ms })
           emit({ t: 'tool', name: c.name, args: r.label ? { ...c.args, destination: r.label } : c.args, tier: tierOf(c.name), text: r.text, error: false, needs: r.needs || null, url: r.url || null, ms })
           if (r.cards?.length) emit({ t: 'cards', name: c.name, cards: r.cards })
@@ -504,6 +514,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
       }
       emit({ t: 'toolStart', name: c.name, args: c.arguments, tier, slow: SLOW.has(c.name) })
       const r = await toolbox.run(c.name, c.arguments, ctx)
+      if (!r.error) rememberFriend(ctx, c.name, c.arguments)
       if (r.text && r.text.length > MAX_TOOL_CHARS) r.text = `${r.text.slice(0, MAX_TOOL_CHARS)}\n(cut)`
       calls.push({ name: c.name, args: c.arguments, tier, text: r.text, error: !!r.error, ms: Math.round(performance.now() - t) })
       stepCalls.push({ name: c.name, stop: !!r.error || !!r.options || /^No contact named|has no (phone|email)/.test(String(r.text || '')) })

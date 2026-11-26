@@ -90,10 +90,44 @@ export function busyFor (slots, when, now = new Date()) {
   const dayOf = (slot) => { const first = String(slot).toLowerCase().split(/\s+/)[0]; return first === 'today' || first === 'tonight' ? today : first === 'tomorrow' ? tomorrow : DAY_WORDS[first] }
   return slots.filter((s) => days.includes(dayOf(s)))
 }
+// ---- free time and contact sharing between friends' Jarvis -------------------------------------
+// What may cross: free hours (HH:MM to HH:MM, at most 2) and one email address, after the user taps Share.
+const SLOT_RE = /^\d{2}:\d{2} to \d{2}:\d{2}$/
+const EMAIL_RE = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,24}$/
+export const validEmail = (e) => (typeof e === 'string' && e.length <= 254 && EMAIL_RE.test(e) ? e : null)
+export const validSlots = (x) => (Array.isArray(x) ? x.filter((s) => typeof s === 'string' && SLOT_RE.test(s)).slice(0, 2) : [])
+const pad = (n) => String(n).padStart(2, '0')
+/**
+ * Up to two free hours inside working hours (9:00 to 18:00) of the day asked, from the busy slots
+ * this phone would answer with ("Friday 15:00 to 16:00"): the first free one, then the first one at
+ * least three hours later. Times only, never what the busy time is.
+ */
+export function freeSlots (busySlots, { from = 9, to = 18 } = {}) {
+  const busy = (busySlots || []).map((s) => /(\d{1,2}):(\d{2}) to (\d{1,2}):(\d{2})/.exec(String(s))).filter(Boolean)
+    .map((m) => { const a = Number(m[1]) * 60 + Number(m[2]); const b = Number(m[3]) * 60 + Number(m[4]); return [a, b <= a ? b + 1440 : b] })
+  const free = []
+  for (let h = from; h < to; h++) if (!busy.some(([a, b]) => a < (h + 1) * 60 && b > h * 60)) free.push(h)
+  if (!free.length) return []
+  const second = free.find((h) => h >= free[0] + 3)
+  return [free[0], ...(second != null ? [second] : [])].map((h) => `${pad(h)}:00 to ${pad(h + 1)}:00`)
+}
+/** "10:00 to 11:00" as said: "10 to 11 am", "5 to 6 pm", "11 am to 12 pm". */
+export function spokenSlot (slot) {
+  const m = /^(\d{2}):(\d{2}) to (\d{2}):(\d{2})$/.exec(slot)
+  if (!m) return slot
+  const h12 = (h) => (h % 12) || 12
+  const ap = (h) => (h < 12 || h === 24 ? 'am' : 'pm')
+  const a = Number(m[1]); const b = Number(m[3])
+  const t = (h, min) => `${h12(h)}${min !== '00' ? `:${min}` : ''}`
+  return ap(a) === ap(b) ? `${t(a, m[2])} to ${t(b, m[4])} ${ap(b)}` : `${t(a, m[2])} ${ap(a)} to ${t(b, m[4])} ${ap(b)}`
+}
+// A connection's other end on the same network (a private or link-local address): "nearby".
+export const isNearAddress = (host) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|fe80:|f[cd][0-9a-f]{2}:)/i.test(String(host || '').replace(/^::ffff:/, ''))
+
 const topicOf = (secretHex) => crypto.createHash('sha256').update(`jarvis-friends:${secretHex}`).digest()
 const proofOf = (secretHex, pkHex) => crypto.createHmac('sha256', Buffer.from(secretHex, 'hex')).update(pkHex).digest('hex')
 
-export function createFriends ({ name, store, deps, onNote = /** @type {(n: object) => void} */ (() => {}), onLog = /** @type {(e: object) => void} */ (() => {}), onAsked = /** @type {(a: object) => void} */ (() => {}), busy = /** @type {(when: string) => string[]} */ (() => []) }) {
+export function createFriends ({ name, store, deps, onNote = /** @type {(n: object) => void} */ (() => {}), onLog = /** @type {(e: object) => void} */ (() => {}), onAsked = /** @type {(a: object) => void} */ (() => {}), onContactRequest = /** @type {(r: object) => void} */ (() => {}), busy = /** @type {(when: string) => string[]} */ (() => []) }) {
   crypto = deps.crypto
   const { Hyperswarm, hcrypto } = deps
   // A clock that tests can replace (deps.now, deps.setTimeout, deps.clearTimeout).
@@ -134,7 +168,18 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     if (!used) Promise.resolve(swarm.leave?.(topicOf(secret))).catch(() => {})
   }
   const openInvites = () => { for (const [s, inv] of invites) if (now() - inv.at >= INVITE_MS) closeInvite(s); return invites.size }
-  const peers = new Map() // publicKeyHex -> { conn, send }
+  const peers = new Map() // publicKeyHex -> { conn, send, near }
+  const contactRequests = new Map() // requestId -> { pk, peerId, send, at, timer } (waiting for Share)
+  const CONTACT_MS = 2 * 60e3
+  // The user's answer to a contact request: a valid email (Share) or null (Don't share, or expired).
+  const answerContact = (requestId, email) => {
+    const r = contactRequests.get(requestId)
+    if (!r) return false
+    cancel(r.timer); contactRequests.delete(requestId)
+    const e = validEmail(email)
+    if (known(r.pk)) r.send({ type: 'answer', id: r.peerId, intent: 'contact_request', shared: !!e, ...(e ? { email: e } : {}) })
+    return !!e
+  }
   const waiting = new Map() // request id -> resolve
 
   const known = (pkHex) => friends.some((f) => f.publicKey === pkHex)
@@ -158,6 +203,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     let buf = ''
     let dead = false
     const send = (msg) => conn.write(JSON.stringify(msg) + '\n')
+    const near = isNearAddress(conn.rawStream?.remoteHost)
     const stranger = !known(pk)
     const entry = { pk }
     if (stranger) strangerConns.add(entry)
@@ -172,7 +218,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       while (!dead && (i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1)
         const wasFriend = known(pk)
-        try { handle(pk, JSON.parse(line), send, conn, kill) } catch (e) { if (wasFriend) onLog({ kind: 'p2p-error', what: String(e.message).slice(0, 120) }) }
+        try { handle(pk, JSON.parse(line), send, conn, kill, near) } catch (e) { if (wasFriend) onLog({ kind: 'p2p-error', what: String(e.message).slice(0, 120) }) }
         // A stranger's first line must have made it a friend (a valid hello with a proof), or it is cut.
         if (!wasFriend && !known(pk)) { logClosed(); kill() } else if (!wasFriend) settle()
       }
@@ -182,7 +228,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     // kept about it, and the log says nothing about who it was.
     const deadline = stranger ? later(() => { if (!known(pk)) { logClosed(); kill() } }, HELLO_MS) : null
     conn.on('close', () => { dead = true; settle(); cancel(deadline); if (peers.get(pk)?.conn === conn) peers.delete(pk) })
-    if (known(pk)) { peers.set(pk, { conn, send }); onLog({ kind: 'p2p', what: `Connected to ${friendName(pk)}'s Jarvis` }) }
+    if (known(pk)) { peers.set(pk, { conn, send, near }); onLog({ kind: 'p2p', what: `Connected to ${friendName(pk)}'s Jarvis` }) }
     // A newcomer on an invite topic introduces itself with the proof.
     // iproofs: this Jarvis proves it holds the secrets of its own open invites, so a friend who
     // accepted one of them can keep that topic (and a crafted code naming us cannot be kept).
@@ -199,7 +245,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   const pendingAccepts = [] // secrets of invites this Jarvis accepted, to prove on first contact
   const friendName = (pk) => friends.find((f) => f.publicKey === pk)?.name || pk.slice(0, 8)
 
-  function handle (pk, msg, send, conn = null, kill = null) {
+  function handle (pk, msg, send, conn = null, kill = null, near = false) {
     if (msg.type === 'hello') {
       // A friend already known who uses a new invite (they lost their list but kept their key): the
       // invite is closed (left open, the firewall kept letting strangers try for the whole session) and
@@ -239,7 +285,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       { const f = friends.find((x) => x.publicKey === pk); if (f && f.met === false) { f.met = true; save() } }
       // The connection itself is kept: with conn null, the close handler never matched and a friend
       // who left stayed online (asks then waited 8 s on a dead connection).
-      peers.set(pk, { conn, send })
+      peers.set(pk, { conn, send, near })
       // Our hello went out when the connection opened, maybe before we accepted this friend's new
       // invite: answer theirs once with our proofs, so their invite closes. A reply is never answered.
       if (!msg.reply && pendingAccepts.length) send({ type: 'hello', reply: true, name, publicKey: id.publicKey, proofs: pendingAccepts.map((s) => proofOf(s, id.publicKey)), iproofs: [...invites.keys()].map((s) => proofOf(s, id.publicKey)) })
@@ -254,6 +300,21 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       // For the asked user's chat: this user's own name for the friend, never the peer's.
       onAsked({ from: friendName(pk), when, answer })
       send({ type: 'answer', id: msg.id, intent: 'free_busy', when, answer })
+    } else if (msg.type === 'ask' && msg.intent === 'free_slots') {
+      // When is this user free: up to two free hours of the day asked, times only.
+      const when = whenToken(msg.when)
+      const slots = freeSlots(busy(when))
+      onAsked({ from: friendName(pk), when, kind: 'slots', shared: slots })
+      send({ type: 'answer', id: msg.id, intent: 'free_slots', when, slots })
+    } else if (msg.type === 'ask' && msg.intent === 'contact_request') {
+      // A friend asks for this user's email (to send an invitation). Nothing leaves without the user's
+      // tap on Share; one open request per friend; it expires after CONTACT_MS.
+      if (msg.field !== 'email' || [...contactRequests.values()].some((r) => r.pk === pk)) { send({ type: 'answer', id: msg.id, intent: 'contact_request', shared: false }); return }
+      const requestId = crypto.randomUUID()
+      const r = { pk, peerId: String(msg.id || '').slice(0, 64), send, at: now() }
+      r.timer = later(() => answerContact(requestId, null), CONTACT_MS)
+      contactRequests.set(requestId, r)
+      onContactRequest({ requestId, from: friendName(pk), field: 'email', expiresAt: r.at + CONTACT_MS })
     } else if (msg.type === 'ask' && msg.intent === 'note') {
       onNote({ from: friendName(pk), text: String(msg.text || '').slice(0, 500) })
       send({ type: 'answer', id: msg.id, intent: 'note', answer: 'delivered' })
@@ -271,7 +332,9 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   return {
     name,
     publicKey: id.publicKey,
-    list: () => friends.map((f) => ({ name: f.name, theirName: f.theirName || null, online: peers.has(f.publicKey), publicKey: f.publicKey, met: f.met !== false })),
+    list: () => friends.map((f) => ({ name: f.name, theirName: f.theirName || null, online: peers.has(f.publicKey), near: !!peers.get(f.publicKey)?.near, publicKey: f.publicKey, met: f.met !== false })),
+    /** The user tapped Share (email) or Don't share (null) on a friend's contact request. */
+    respondContact: (requestId, email) => answerContact(requestId, email),
     /** Renames a friend on this side only (what this user calls them). The name stays unique. */
     renameFriend (publicKey, newName) {
       const f = friends.find((x) => x.publicKey === publicKey)
@@ -295,6 +358,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       if (!f) return false
       friends = friends.filter((x) => x.publicKey !== publicKey); save()
       blocked.add(publicKey)
+      for (const [id, r] of contactRequests) if (r.pk === publicKey) { cancel(r.timer); contactRequests.delete(id) }
       // Every open invite closes too: one made before (maybe for this friend) must not let them back.
       for (const s of [...invites.keys()]) closeInvite(s)
       const p = peers.get(publicKey); peers.delete(publicKey)
@@ -353,13 +417,20 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       const peer = peers.get(f.publicKey)
       if (!peer) return { error: `${f.name}'s Jarvis is not reachable right now`, name: f.name }
       const reqId = crypto.randomUUID()
-      const answer = new Promise((resolve) => { waiting.set(reqId, resolve); setTimeout(() => { waiting.delete(reqId); resolve(null) }, ms) })
+      const answer = new Promise((resolve) => {
+        const t = later(() => { waiting.delete(reqId); resolve(null) }, ms)
+        waiting.set(reqId, (a) => { cancel(t); resolve(a) })
+      })
       peer.send({ type: 'ask', id: reqId, intent, ...payload })
       const a = await answer
       // Only the typed answer crosses over: the name and any error are ours, never the peer's text.
       // "when" as the friend's Jarvis understood it, filtered again here (day and time words only).
-      return a ? { name: f.name, answer: typeof a.answer === 'string' ? a.answer.slice(0, 600) : null, ...(typeof a.when === 'string' ? { when: whenToken(a.when) } : {}) } : { error: `${f.name}'s Jarvis did not answer`, name: f.name }
+      if (!a) return { error: `${f.name}'s Jarvis did not answer`, name: f.name }
+      // Only typed, checked fields cross: times for free_slots, one valid email for contact_request.
+      if (intent === 'free_slots') return { name: f.name, slots: validSlots(a.slots), ...(typeof a.when === 'string' ? { when: whenToken(a.when) } : {}) }
+      if (intent === 'contact_request') return { name: f.name, email: a.shared === true ? validEmail(a.email) : null }
+      return { name: f.name, answer: typeof a.answer === 'string' ? a.answer.slice(0, 600) : null, ...(typeof a.when === 'string' ? { when: whenToken(a.when) } : {}) }
     },
-    destroy: () => { for (const s of [...invites.keys()]) closeInvite(s); return swarm.destroy() }
+    destroy: () => { for (const s of [...invites.keys()]) closeInvite(s); for (const id of [...contactRequests.keys()]) answerContact(id, null); return swarm.destroy() }
   }
 }

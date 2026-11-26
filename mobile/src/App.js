@@ -17,6 +17,7 @@ import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from '
 import * as sdk from '@qvac/sdk'
 import { runTurn, primePrefix } from '../../core/agent.mjs'
 import { seal, sameAsShown } from '../../core/seal.mjs'
+import { validEmail } from '../../core/friends.mjs'
 import { weather } from '../../core/web.mjs'
 import { langOf } from '../../core/lang.mjs'
 import { fastpath, fastAnswer } from '../../core/fastpath.mjs'
@@ -105,6 +106,8 @@ else if (arg('llm', '')) {
 // Fails closed: until the test calendar exists (or if it cannot be made) the test sees no calendar, never the real one.
 if (arg('pim', '') === 'test') setState('pim.test', { calendarId: -1, until: Date.now() + 3 * 36e5 }), (Platform.OS === 'ios' ? calAccess(true) : Promise.resolve()).then(() => testCalendar()).then((id) => { setState('pim.test', { calendarId: id, until: Date.now() + 3 * 36e5 }); log(`PIM test calendar ${id}`) }).catch((e) => log(`PIM test calendar failed ${e?.message || e}`))
 else if (arg('pim', '') === 'off') setState('pim.test', null)
+// --me-email=<address>: the address this phone shares with a friend who asks (no mail account needed).
+if (arg('me-email', '')) { try { setState('me.email', validEmail(decodeURIComponent(arg('me-email', '')))) } catch {} }
 // Test mode ends by itself 3 hours after the test started.
 else if (getState('pim.test', null)?.until && Date.now() > getState('pim.test', null).until) setState('pim.test', null)
 if (arg('images', '') === 'auto') setState('images.cfg', null)
@@ -321,7 +324,7 @@ const friendsBox = {
   },
   /** The calendar changed (or an hour passed): the friends' answers follow it. */
   async refreshBusy () { if (this.started) await bare.friendsStart(this.dir(), getState('me.name', 'Me'), await this.busy(), this.kept).catch(() => {}) },
-  async ask (friend, intent, payload) { await this.start(); return bare.friendsAsk(friend, intent, payload) },
+  async ask (friend, intent, payload, ms) { await this.start(); return bare.friendsAsk(friend, intent, payload, ms) },
   // The worker hands each note out once (friendsList empties its queue): every caller goes through
   // here and the notes always reach onNotes (the chat and the log), whoever asked for the list.
   async list () {
@@ -329,12 +332,14 @@ const friendsBox = {
     const l = await bare.friendsList()
     if (l.notes?.length) { try { this.onNotes?.(l.notes) } catch {} }
     if (l.asks?.length) { try { this.onAsked?.(l.asks) } catch {} }
+    if (l.contactRequests?.length) { try { this.onContactRequest?.(l.contactRequests) } catch {} }
     return l
   },
   async invite (name) { await this.start(); return (await bare.friendsInvite(name)).code },
   async accept (code, name) { await this.start(); return (await bare.friendsAccept(code, name)).friend },
   async remove (publicKey) { await this.start(); return (await bare.friendsRemove(publicKey)).removed },
-  async rename (publicKey, name) { await this.start(); return (await bare.friendsRename(publicKey, name)).name }
+  async rename (publicKey, name) { await this.start(); return (await bare.friendsRename(publicKey, name)).name },
+  async respondContact (requestId, email) { return (await bare.friendsRespondContact(requestId, email)).shared }
 }
 
 // The writer role on a phone (getState('phone.writer')): after a plain look-up, BotPsy itself
@@ -366,7 +371,7 @@ const PRIVATE = new Set(['wallet_balance', 'send_crypto', 'read_messages', 'read
 // Anything that points back keeps the conversation: a pronoun, "there", "and tomorrow?", "same", and
 // any answer to a question Jarvis just asked ("Sarah Kim", "3 pm", "0.01").
 const FOLLOW_UP = /\b(it|its|that|those|these|there|him|her|his|them|they|he|she|same|again|also|too|instead|else|another|previous|what about|how about|yes|ok|okay)\b|\bthis\b(?!\s+(week|weekend|morning|afternoon|evening|month|year|time))|^\s*(and|or|then)\b|^\W*[\w.,]+\W*$|(?<![\p{L}])(lui|leur|elle|elles|ça|cela|là|là-bas|y aller|aussi|pareil|encore|autre|oui|plutôt|précédent|et si|et pour|et demain)(?![\p{L}])|^\s*et\b/iu
-const toolsNow = () => toolbox.names.filter((n) => (mailBox.connected() || !['read_emails', 'send_email'].includes(n)) && (getState('friends.count', 0) > 0 || n !== 'ask_friend_availability') && (getState('wallet.address') || !['wallet_balance', 'send_crypto'].includes(n)))
+const toolsNow = () => toolbox.names.filter((n) => (mailBox.connected() || !['read_emails', 'send_email'].includes(n)) && (getState('friends.count', 0) > 0 || !['ask_friend_availability', 'friend_free_slots'].includes(n)) && (getState('wallet.address') || !['wallet_balance', 'send_crypto'].includes(n)))
 const crashed = recoverFromCrash()
 
 export default function App () {
@@ -403,6 +408,7 @@ export default function App () {
   // No screenshot or screen recording while the recovery phrase is on screen.
   useEffect(() => { secureScreen(!!wallet.phrase || wallet.restore != null) }, [wallet.phrase, wallet.restore])
   const [friendList, setFriendList] = useState([])
+  const [p2pOn, setP2pOn] = useState(false) // the friends worker is running (header shows P2P)
   const [friendCode, setFriendCode] = useState(null) // { mine?, input?, busy, error }
   const [friendsOff, setFriendsOff] = useState(null) // friendsBox.offReason: why friends are off, or null
   const showFriendsOff = () => setFriendsOff(friendsBox.offReason || null)
@@ -410,8 +416,9 @@ export default function App () {
   async function refreshFriends () {
     try {
       const l = await friendsBox.list()
+      setP2pOn(!!friendsBox.started)
       // Every 4 s: the state (a disk write) and the list (a re-render) only when something changed.
-      const key = JSON.stringify(l.friends.map((f) => [f.name, f.online, f.met]))
+      const key = JSON.stringify(l.friends.map((f) => [f.name, f.online, f.near, f.met]))
       if (key === lastFriends.current) return
       lastFriends.current = key
       setFriendList(l.friends); setState('friends.count', l.friends.length); setState('friends.names', l.friends.map((f) => f.name).filter(Boolean)); ctx.current.tools = toolsNow(); ctx.current.friends = getState('friends.names', [])
@@ -424,12 +431,36 @@ export default function App () {
   useEffect(() => {
     friendsBox.onAsked = (asks) => {
       for (const a of asks) {
-        const said = String(a.answer || '') === 'free' ? 'free' : String(a.answer || '').replace(/^busy /, 'busy, ')
-        add({ k: 'note', text: `${a.from} asked if you're free ${a.when}. Answered: ${said}.` })
+        if (a.kind === 'slots') {
+          add({ k: 'note', text: `${a.from} asked when you're free ${a.when}. Shared: ${(a.shared || []).length ? a.shared.join(', ') : 'nothing free'}.` })
+        } else {
+          const said = String(a.answer || '') === 'free' ? 'free' : String(a.answer || '').replace(/^busy /, 'busy, ')
+          add({ k: 'note', text: `${a.from} asked if you're free ${a.when}. Answered: ${said}.` })
+        }
         log(`FRIENDS asked by a friend (${hide(String(a.when || ''))})`)
       }
     }
+    // A friend's Jarvis asks for this user's email: a card, Share or Don't share; nothing leaves without
+    // the tap, and the card expires with the request (2 minutes).
+    // A tool waiting on a friend (the email they may share) says so in the chat.
+    ctx.current.onStatus = (text) => add({ k: 'note', text: String(text).slice(0, 120) })
+    friendsBox.onContactRequest = (reqs) => {
+      for (const r of reqs) {
+        const email = myEmail()
+        add({ k: 'share', requestId: r.requestId, from: String(r.from || 'A friend').slice(0, 40), email, expiresAt: r.expiresAt })
+        log('FRIENDS contact request received')
+        if (!email) friendsBox.respondContact(r.requestId, null).catch(() => {})
+      }
+    }
   }, [])
+  // The address this user shares with a friend: the connected mail account, or one set for sharing.
+  const myEmail = () => mailBox.conf?.address || getState('me.email', null)
+  async function answerShare (it, share) {
+    setItems((xs) => xs.map((x) => (x === it ? { ...x, done: share ? 'shared' : 'kept' } : x)))
+    const ok = await friendsBox.respondContact(it.requestId, share ? it.email : null).catch(() => false)
+    log(`FRIENDS contact request ${share ? (ok ? 'shared' : 'expired') : 'declined'}`)
+    if (share && !ok) setItems((xs) => xs.map((x) => (x.requestId === it.requestId ? { ...x, done: 'expired' } : x)))
+  }
   useEffect(() => { friendsBox.onNotes = (notes) => { for (const n of notes) { add({ k: 'note', text: `${n.from}'s Jarvis: ${n.text}` }); log(`FRIENDS note received (${hide(n.text)})`) } } }, [])
   // The user names the friend (when inviting, or when adding a code): the other Jarvis never
   // chooses the name it is known by here.
@@ -575,7 +606,7 @@ export default function App () {
       log(`PROFILE ${PROFILE}`)
       if (getState('friends.count', 0) > 0) friendsBox.start().then(refreshFriends).catch((e) => { log(`FRIENDS start failed ${e?.message || e}`); showFriendsOff() })
       if (args.includes('--probe') && !globalThis.__jarvisProbed) { globalThis.__jarvisProbed = true; probe() }
-      if (arg('demo-say', '') && !globalThis.__jarvisDemo) { globalThis.__jarvisDemo = true; demoSay() }
+      if ((arg('demo-say', '') || arg('demo-script', '')) && !globalThis.__jarvisDemo) { globalThis.__jarvisDemo = true; demoSay() }
     })()
   }, [])
 
@@ -1065,17 +1096,24 @@ export default function App () {
   // sent after the delay, shown in the chat like a typed request (the probe's asks are quiet). Like
   // every launch argument on Android it needs the one-time probe token. It never says yes or no to a
   // card: a launch argument must not confirm a send.
+  // --demo-script=<line>|<line>|... [--demo-gap=<s>]: several lines in one launch, each sent once the
+  // previous answer is in, plus the gap, so the chat keeps the conversation. Same rules as --demo-say.
   async function demoSay () {
-    const text = decodeURIComponent(arg('demo-say', '')).slice(0, 200)
-    const fp = fastpath(text, { pending: true })
-    if (fp?.kind === 'yes' || fp?.kind === 'no' || fp?.kind === 'unclear') { log('DEMO refused: a demo line never answers a card'); return }
+    let lines
+    try { lines = arg('demo-script', '') ? decodeURIComponent(arg('demo-script', '')).split('|') : [decodeURIComponent(arg('demo-say', ''))] } catch { log('DEMO refused: unreadable text'); return }
+    lines = lines.map((l) => l.trim().slice(0, 200)).filter(Boolean).slice(0, 12)
+    if (lines.some((l) => ['yes', 'no', 'unclear'].includes(fastpath(l, { pending: true })?.kind))) { log('DEMO refused: a demo line never answers a card'); return }
     for (let i = 0; i < 240 && !modelId('brain'); i++) await new Promise((r) => setTimeout(r, 500))
     await new Promise((r) => setTimeout(r, Math.max(0, Number(arg('demo-delay', '0')) || 0) * 1000))
-    setInput(text)
-    await new Promise((r) => setTimeout(r, 900))
-    setInput('')
-    log('DEMO say')
-    await ask(text)
+    const gap = Math.max(0, Number(arg('demo-gap', '3')) || 0) * 1000
+    for (const [n, text] of lines.entries()) {
+      if (n) await new Promise((r) => setTimeout(r, gap))
+      setInput(text)
+      await new Promise((r) => setTimeout(r, 900))
+      setInput('')
+      log(`DEMO say ${n + 1} of ${lines.length}`)
+      await ask(text)
+    }
   }
 
   // --probe: the same requests every time, every number to the Mac console. No taps needed.
@@ -1368,11 +1406,30 @@ export default function App () {
       <StatusBar style={C.mode === 'dark' ? 'light' : 'dark'} />
       <View style={s.top}>
         <Text style={s.h1} accessibilityRole="header">Jarvis</Text>
+        {p2pOn
+          ? <View style={s.p2pPill} accessibilityLabel="Peer to peer on"><View style={[s.dot, { backgroundColor: C.acc }]} /><Text style={s.p2pText}>P2P</Text></View>
+          : null}
         {items.length && !busy
           ? <Pressable accessibilityRole="button" accessibilityLabel="Clear chat" hitSlop={4} style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn]} onPress={clearChat}><MaterialIcons name="delete-outline" size={20} color={C.text} /></Pressable>
           : null}
         <Pressable accessibilityRole="button" accessibilityLabel="Settings" hitSlop={4} style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn]} onPress={() => setSettings(true)}><MaterialIcons name="tune" size={20} color={C.text} /></Pressable>
       </View>
+      {p2pOn && friendList.length
+        ? (
+          <View style={s.chips}>
+            {friendList.map((f) => {
+              const where = f.online ? (f.near ? 'nearby' : 'online') : f.met === false ? 'not met' : 'offline'
+              return (
+                <View key={f.publicKey || f.name} style={s.chip} accessibilityLabel={`${f.name}, ${where}`}>
+                  <View style={[s.dot, { backgroundColor: where === 'nearby' ? C.k.Text.success : where === 'online' ? C.acc : C.k.Text.disabled }]} />
+                  <Text style={s.chipName} numberOfLines={1}>{f.name}</Text>
+                  <Text style={s.chipWhere}>{where}</Text>
+                </View>
+              )
+            })}
+          </View>
+          )
+        : null}
       {loadingLine
         ? (
           <View style={s.loadRow}>
@@ -1393,7 +1450,7 @@ export default function App () {
               </View>
               )
             : null}
-          {items.map((it, i) => <Item key={i} it={it} onConfirm={confirm} />)}
+          {items.map((it, i) => <Item key={i} it={it} onConfirm={confirm} onShare={answerShare} />)}
           {busy ? <Text style={s.thinking}>Thinking</Text> : null}
         </ScrollView>
         <View style={s.composer}>
@@ -1760,7 +1817,28 @@ function SendCard ({ a, done, onConfirm }) {
   )
 }
 
-function Item ({ it, onConfirm }) {
+function ShareCard ({ it, onShare }) {
+  return (
+    <View style={[s.card, s.sendCard]} accessibilityRole="summary" accessibilityLabel={`${it.from} asks for your email`}>
+      <View style={s.sendHead}><Text style={s.sendApp}>P2P</Text><Text style={s.sendTo} numberOfLines={1}>{it.from}</Text></View>
+      <Text style={s.eSubject}>{it.email ? `Share ${it.email}?` : 'No email to share'}</Text>
+      <Text style={s.muted}>For a calendar invite from {it.from}.</Text>
+      {it.done
+        ? <Text style={[s.muted, it.done === 'shared' && { color: C.acc }]}>{{ shared: 'Shared', kept: 'Not shared', expired: 'Expired' }[it.done]}</Text>
+        : it.email
+          ? (
+            <View style={s.confirm}>
+              <Pressable accessibilityRole="button" style={({ pressed }) => [s.cNo, pressed && s.btnSmallOn]} onPress={() => onShare(it, false)}><Text style={s.btnGhostText}>Don't share</Text></Pressable>
+              <Pressable accessibilityRole="button" style={({ pressed }) => [s.cYes, pressed && s.btnOn]} onPress={() => onShare(it, true)}><Text style={s.btnText}>Share</Text></Pressable>
+            </View>
+            )
+          : null}
+    </View>
+  )
+}
+
+function Item ({ it, onConfirm, onShare }) {
+  if (it.k === 'share') return <View style={s.jarvis}><ShareCard it={it} onShare={onShare} /></View>
   if (it.k === 'user') return <View style={s.user}>{it.photo ? <Image source={{ uri: it.photo }} style={s.thumb} /> : null}<Text style={s.userText}>{it.text}</Text></View>
   if (it.k === 'note') return it.url ? <Pressable accessibilityRole="link" onPress={() => Linking.openURL(it.url)}><Text style={[s.muted, { textDecorationLine: 'underline' }]}>{it.text}</Text></Pressable> : <Text style={s.muted}>{it.text}</Text>
   return (
@@ -1981,6 +2059,13 @@ function makeStyles (C) {
     jarvis: { gap: scale[300] },
     answer: { ...type['L/Regular'], lineHeight: 24, color: C.text },
     meta: { ...type.Caption, color: C.muted },
+    p2pPill: { flexDirection: 'row', alignItems: 'center', gap: scale[100], paddingHorizontal: scale[200], paddingVertical: scale[100], borderRadius: radius.sm, backgroundColor: k.Surface.secondary, marginRight: scale[100] },
+    p2pText: { ...type.Caption, color: C.text },
+    dot: { width: 8, height: 8, borderRadius: 4 },
+    chips: { flexDirection: 'row', flexWrap: 'wrap', gap: scale[200], paddingHorizontal: scale[400], paddingBottom: scale[200] },
+    chip: { flexDirection: 'row', alignItems: 'center', gap: scale[100], paddingHorizontal: scale[200], paddingVertical: scale[100], borderRadius: radius.md, backgroundColor: C.raised },
+    chipName: { ...type['M/Regular'], color: C.text, maxWidth: 140 },
+    chipWhere: { ...type.Caption, color: C.muted },
     muted: { ...type['M/Regular'], color: C.muted },
     card: { backgroundColor: C.card, borderColor: C.line, borderWidth: 1, borderRadius: radius.lg, padding: scale[300], gap: scale[100] },
     chat: { padding: 0, gap: 0, overflow: 'hidden' },

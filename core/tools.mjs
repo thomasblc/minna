@@ -96,6 +96,13 @@ export const TOOLS = {
       when: { type: 'string', description: 'When, as the user said it (for example "Saturday evening")' }
     }, ['friend', 'when'])
   },
+  friend_free_slots: {
+    effect: 'read',
+    def: fn('friend_free_slots', "Ask a friend's own Jarvis when the friend is free on a day: it answers with up to two free hours, times only. Use it for questions like: when is Sarah free tomorrow", {
+      friend: { type: 'string', description: 'The friend, as the user said it (for example "Sarah")' },
+      when: { type: 'string', description: 'The day, as the user said it (for example "tomorrow")' }
+    }, ['friend'])
+  },
   // Contacts and calendar. The model passes the user's
   // words; code reads the date (core/when.mjs), finds the event or contact, and every write waits
   // for "yes". `device: 'phone'` until the Mac adapter (native/pim.swift) exists.
@@ -190,7 +197,7 @@ const HINTS = [
   [/\b(photo|picture|image|pic)\b|cette photo|l'image/i, ['look_at_photo']],
   [/\b(calendar|agenda|schedule|scheduled|meeting|meetings|appointment|event|events|dentist|doctor|what'?s on|what is on|what do i have|do i have (?:anything|something)|anything (?:on|planned)|am i free|my next|book|plan|reschedule|move my|cancel my|cancel the)\b|calendrier|rendez-vous|r[ée]union|qu.?est-ce que j.?ai|j.?ai quoi|ai-je|qu.?est-ce qui est pr[ée]vu|suis-je libre|annule|d[ée]place|planifie/i, ['read_calendar', 'create_event', 'change_event', 'find_contact']],
   [/\b(save|add|new number|new email|new address|update|changed? (?:his|her|their)|contact card|from now on)\b|enregistre|ajoute|nouveau num[ée]ro|nouvelle adresse/i, ['save_contact', 'find_contact']],
-  [/\b(free|available|availability|busy)\b|dispo|libre/i, ['ask_friend_availability', 'read_calendar']],
+  [/\b(free|available|availability|busy)\b|dispo|libre/i, ['ask_friend_availability', 'friend_free_slots', 'read_calendar']],
   [/\b(wallet|crypto|usdt|usd₮|tether|stablecoins?|testnet|sepolia|0x[0-9a-f]{6,})\b|@tether\.me|portefeuille|send \S+ (usdt|dollars?)/i, ['wallet_balance', 'send_crypto']],
   [/\b(who|what|when|search|look up|google|news|latest|score|won|price|open|close|closes|hours|how much|how many|is it true|president)\b|qui a|cherche|combien|prix/i, ['web_search']]
 ]
@@ -225,6 +232,7 @@ const COMPACT = {
   read_emails: ["The user's latest emails, optionally from one sender, unread, or about a topic", { from: 'Optional', about: 'Optional', unread_only: '' }],
   send_email: ['Write and send an email when the user asks to email someone. The user confirms', { to: 'Name or email address', about: "What it says, in the user's words", subject: 'Only if given' }],
   ask_friend_availability: ["Ask a friend's own Jarvis whether the friend is free at a time", { friend: 'As said', when: 'As said' }],
+  friend_free_slots: ["Ask a friend's own Jarvis when the friend is free on a day (free hours only)", { friend: 'As said', when: 'The day as said' }],
   read_calendar: ["The user's calendar: what is on, when an event is, free or busy at a time", { when: 'As said; empty = next events', about: 'Optional words' }],
   create_event: ['Add an event to the calendar (book, schedule, plan) and invite named people. The user confirms', { title: 'Short title', when: 'Day and time as said', duration_minutes: 'Only if said', place: 'Only if said', people: 'Names to invite' }],
   change_event: ['Move, rename, change the place of or cancel a calendar event. The user confirms', { event: 'Which one, as said', new_when: 'Only to move', new_title: 'Only to rename', new_place: 'Only to change the place', cancel: 'true to cancel' }],

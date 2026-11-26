@@ -119,12 +119,16 @@ const VIA_CONTACT_ROUTE = [
 // A friend's Jarvis, by name: "is Marc free tomorrow at 3 pm", "is Marc busy on Friday". Only for a
 // name on the friends list (ctx.friends); a contact who is not a friend goes to the model.
 const FRIEND_FREE = /^(?:is|are) (?<name>[a-z][a-z.'-]*(?: [a-z][a-z.'-]*){0,2}) (?:free|busy|available)(?: (?<when>.{2,40}))?$/
+// "When is Alex free tomorrow", "when is he free": a friend by name, or the one this conversation is
+// about (ctx.lastFriend) for he, she, they.
+const FRIEND_WHEN = /^(?:so |and |ok |okay )?when (?:is|are|would) (?<name>[a-z][a-z.'-]*(?: [a-z][a-z.'-]*){0,2}) (?:be )?(?:free|available)(?: (?<when>.{2,40}))?$/
+const PRONOUN = /^(he|she|they|him|her|them)$/
 
 /**
  * The tool calls for a plain English look-up, or null when the model should read the request.
  * `tools`: the tools this device offers (a call is only made to one of them).
  */
-export function directCalls (text, { tools = [], now = new Date(), friends = [] } = {}) {
+export function directCalls (text, { tools = [], now = new Date(), friends = [], lastFriend = null, lastDay = null } = {}) {
   const raw = String(text || '')
   if (!raw.trim() || raw.length > 120) return null
   let t = clean(raw)
@@ -136,6 +140,12 @@ export function directCalls (text, { tools = [], now = new Date(), friends = [] 
   const when = tm ? tm[1] : ''
   const bare = tm ? (t.slice(0, tm.index) + t.slice(tm.index + tm[0].length)).replace(/\s+/g, ' ').trim() : t
 
+  if (has('friend_free_slots') && friends.length) {
+    const m = FRIEND_WHEN.exec(t)
+    const said = m?.groups.name
+    const friend = m && (PRONOUN.test(said) ? (lastFriend && friends.includes(lastFriend) ? lastFriend : null) : friends.find((f) => String(f).toLowerCase() === said))
+    if (friend) return [{ name: 'friend_free_slots', args: { friend, when: m.groups.when ? asSaid(raw, m.groups.when) : (lastDay || 'tomorrow') } }]
+  }
   if (has('ask_friend_availability') && friends.length) {
     const m = FRIEND_FREE.exec(t)
     const friend = m && friends.find((f) => String(f).toLowerCase() === m.groups.name)
@@ -237,4 +247,22 @@ export function directAction (text, { tools = [] } = {}) {
     return [{ name: 'create_event', args: { title: said.charAt(0).toUpperCase() + said.slice(1), when } }]
   }
   return null
+}
+
+// Booking a time with a friend after asking when they are free: "Book 5 pm with Alex and send him an
+// invite", "ok 5 pm, send Alex an invitation". The day is the one just asked about (ctx.lastDay); the
+// friend is named or the one this conversation is about. create_event asks the friend's Jarvis for an
+// email if the contacts have none (the friend taps Share), and stops at the card as always.
+const BOOK = /^(?:ok(?:ay)?|yes|great|perfect|good)?,? ?(?:let'?s (?:do|say|go for) |(?:book|take|schedule|go for|put) )?(?:it at |at )?(?<time>\d{1,2}(?::\d{2}| \d{2})? ?(?:am|pm))(?: (?:works|then|it is|is good))?(?: with (?<name>[a-z][a-z.'-]*(?: (?!and\b|then\b)[a-z][a-z.'-]*)?))?,? (?:and |then )?(?:send (?<who>him|her|them|[a-z][a-z.'-]*) an? invit(?:e|ation)|invite (?<who2>him|her|them|[a-z][a-z.'-]*))$/
+export function friendBooking (text, { tools = [], friends = [], lastFriend = null, lastDay = null } = {}) {
+  if (!tools.includes('create_event') || !friends.length) return null
+  const raw = String(text || '')
+  if (!raw.trim() || raw.length > 120) return null
+  const m = BOOK.exec(clean(raw))
+  if (!m) return null
+  const named = [m.groups.name, m.groups.who, m.groups.who2].filter((x) => x && !PRONOUN.test(x))
+  const pick = named.length ? friends.find((f) => named.some((n) => String(f).toLowerCase() === n)) : (lastFriend && friends.includes(lastFriend) ? lastFriend : null)
+  if (!pick || !lastDay) return null
+  const time = m.groups.time.replace(/^(\d{1,2}) (\d{2})/, '$1:$2')
+  return [{ name: 'create_event', args: { title: `Meet ${pick}`, when: `${lastDay} at ${time}`, people: [pick] } }]
 }

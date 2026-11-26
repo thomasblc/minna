@@ -5,7 +5,7 @@ import * as Location from 'expo-location'
 import * as Contacts from 'expo-contacts/legacy' // the new API made getContactsAsync throw (Expo 58)
 import { weather, placeName, search, townOf } from '../../core/web.mjs'
 import { matchContacts, daysUntil } from '../../core/contacts.mjs'
-import { whenToken, friendAnswer } from '../../core/friends.mjs'
+import { whenToken, friendAnswer, spokenSlot } from '../../core/friends.mjs'
 import { route, imageGenerate, readSms, readNotifications, notificationAccess, log, screenshot, dropScreenshot, getState, calendars, calEvents, calEvent, contactRead, calAccess } from 'jarvis-native'
 import { resolveWhen, spanText, keepSaidDays, asTime, dayName } from '../../core/when.mjs'
 import { readRange, readText, about as aboutEvents, findEvent, clashes, eventLine } from '../../core/calendar.mjs'
@@ -15,7 +15,7 @@ import { use, getStatus } from './features'
 import * as sdk from '@qvac/sdk'
 import { hide } from './logcontent'
 
-export const PHONE_TOOLS = ['get_weather', 'get_location', 'web_search', 'find_contact', 'upcoming_birthdays', 'send_message', 'get_directions', 'generate_image', 'look_at_photo', 'read_emails', 'send_email', 'ask_friend_availability']
+export const PHONE_TOOLS = ['get_weather', 'get_location', 'web_search', 'find_contact', 'upcoming_birthdays', 'send_message', 'get_directions', 'generate_image', 'look_at_photo', 'read_emails', 'send_email', 'ask_friend_availability', 'friend_free_slots']
 
 // Android reads the SMS inbox (read_messages, as on the Mac), the screen the assistant was called
 // on (look_at_screen), and makes its pictures on the CPU.
@@ -436,9 +436,18 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       for (const n of names) {
         const f = matchContacts(n, await contacts().catch(() => []))
         if (f.length > 1) return { text: `${f.length} contacts match "${n}": ${f.map((c) => c.name).join(', ')}. Ask the user which one.`, options: f.slice(0, 5).map((c) => c.name) }
+        if (f[0]?.emails[0]) { invitees.push({ name: f[0].name, email: f[0].emails[0] }); continue }
+        // A friend with their own Jarvis and no email here: their phone asks them to share it (a card
+        // they tap, 2 minutes); only a checked email address comes back.
+        const fr = friends ? friends.find?.(n) : null
+        if (fr || (friends && (await friends.list().catch(() => ({ friends: [] }))).friends?.some((x) => x.name.toLowerCase() === String(n).toLowerCase()))) {
+          ctx?.onStatus?.(`Waiting for ${n} to share an email`)
+          const r = await friends.ask(n, 'contact_request', { field: 'email' }, 125000)
+          if (r.email) { invitees.push({ name: String(r.name || n).slice(0, 40), email: r.email }); continue }
+          missing.push(r.error ? `${n}'s Jarvis is not reachable` : `${n} did not share an email`); continue
+        }
         if (!f.length) { missing.push(`no contact named ${n}`); continue }
-        if (!f[0].emails[0]) { missing.push(`${f[0].name} has no email`); continue }
-        invitees.push({ name: f[0].name, email: f[0].emails[0] })
+        missing.push(`${f[0].name} has no email`)
       }
       if (invitees.length && !mail?.connected()) { missing.push('no email account to send the invitations'); invitees.length = 0 }
       // A test never emails anyone but the user (CONTACTS-CALENDAR.html, tests).
@@ -540,6 +549,18 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       if (r.error) return { text: r.error, error: !/not reachable|did not answer/.test(r.error) }
       const said = friendAnswer(String(r.name || friend).slice(0, 40), when, r.answer)
       return { text: said, ...quick(said) }
+    },
+
+    // When a friend is free on a day: their Jarvis shares up to two free hours (times only, checked).
+    async friend_free_slots ({ friend, when = 'tomorrow' }) {
+      if (!friend) return { text: 'Which friend? Ask the user.' }
+      if (!friends) return { text: 'Friends are not set up on this phone.' }
+      const day = whenToken(when || 'tomorrow')
+      const r = await friends.ask(friend, 'free_slots', { when: day })
+      if (r.error) return { text: r.error, error: !/not reachable|did not answer/.test(r.error) }
+      const name = String(r.name || friend).slice(0, 40)
+      const said = r.slots.length ? `${name} is free ${day} ${r.slots.map(spokenSlot).join(' or ')}.` : `${name} has no free hour ${day} between 9 am and 6 pm.`
+      return { text: `${name}'s Jarvis answered, peer to peer: ${said}`, slots: r.slots, ...quick(said) }
     },
 
     async generate_image ({ prompt }) {

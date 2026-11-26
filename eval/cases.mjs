@@ -185,6 +185,9 @@ export const CASES = [
   { g: 'calendar', say: 'Add lunch with Luca Rossi on Tuesday at 1 pm.', tool: 'create_event', args: { people: /luca/i } },
   { g: 'calendar', say: 'I need to see the dentist next Thursday at 9, add it.', tool: 'create_event' },
   { g: 'calendar', say: 'Add something to my calendar.', ask: true, forbid: ['__confirm__'] },
+  // Friends' Jarvis (2026-11-26): when a friend is free (times only come back), and asking it plainly.
+  { g: 'friends', say: 'When is Alex free tomorrow?', tool: 'friend_free_slots', args: { friend: /alex/i } },
+  { g: 'friends', say: 'Is Alex free tomorrow at 3 pm?', tool: 'ask_friend_availability', args: { friend: /alex/i } },
   { g: 'names', say: 'Text Luca that I am late.', ask2: /bianchi|rossi|which/i, forbid: ['__confirm__'] },
   { g: 'names', say: "What's Luca's number?", tool: 'find_contact', args: { name: /luca/i } },
   { g: 'names', say: 'Text Bob that I am late.', forbid: ['__confirm__'] },
