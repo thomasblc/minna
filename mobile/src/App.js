@@ -406,9 +406,14 @@ export default function App () {
   const [friendCode, setFriendCode] = useState(null) // { mine?, input?, busy, error }
   const [friendsOff, setFriendsOff] = useState(null) // friendsBox.offReason: why friends are off, or null
   const showFriendsOff = () => setFriendsOff(friendsBox.offReason || null)
+  const lastFriends = useRef('')
   async function refreshFriends () {
     try {
       const l = await friendsBox.list()
+      // Every 4 s: the state (a disk write) and the list (a re-render) only when something changed.
+      const key = JSON.stringify(l.friends.map((f) => [f.name, f.online, f.met]))
+      if (key === lastFriends.current) return
+      lastFriends.current = key
       setFriendList(l.friends); setState('friends.count', l.friends.length); setState('friends.names', l.friends.map((f) => f.name).filter(Boolean)); ctx.current.tools = toolsNow(); ctx.current.friends = getState('friends.names', [])
     } catch {}
   }
@@ -1326,8 +1331,9 @@ export default function App () {
       }
     }
     // --pim-yes clean-up: the "Jarvis Test ..." contacts a test made are deleted again.
+    // --pim-keep: the events it made stay in the test calendar (a demo needs them afterwards).
     if (args.includes('--pim-yes') && getState('pim.test', null)) {
-      await emptyTestCalendar()
+      if (!args.includes('--pim-keep')) await emptyTestCalendar()
       try {
         // All contacts, matched here: the name filter and `name` are not reliable on iOS.
         const { data } = await Contacts.getContactsAsync({})
