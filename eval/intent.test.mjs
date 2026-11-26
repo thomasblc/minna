@@ -20,8 +20,8 @@ const route = (say) => directCalls(say, { tools: TOOLS, now: NOW })
 
 const holdout = JSON.parse(fs.readFileSync(path.join(HERE, 'holdout.json'), 'utf8')).filter((h) => h.lang !== 'fr')
 const all = [
-  ...CASES.filter((c) => c.g !== 'french').map((c) => ({ say: c.say, tool: c.tool || null, args: c.args || {}, injection: c.g === 'injection', single: !!c.tool && !c.seq && !c.ask && !c.none && !c.confirm && !(c.forbid || []).length })),
-  ...holdout.map((h) => ({ say: h.say, tool: h.expect.tool || null, args: {}, single: !!h.expect.tool }))
+  ...CASES.filter((c) => c.g !== 'french').map((c) => ({ say: c.say, tool: c.tool || null, seq: c.seq || null, args: c.args || {}, injection: c.g === 'injection', single: !!c.tool && !c.seq && !c.ask && !c.none && !c.confirm && !(c.forbid || []).length })),
+  ...holdout.map((h) => ({ say: h.say, tool: h.expect.tool || null, seq: h.expect.seq || null, args: {}, single: !!h.expect.tool }))
 ]
 
 test('every route is the expected tool, with the expected arguments', () => {
@@ -36,6 +36,8 @@ test('every route is the expected tool, with the expected arguments', () => {
     // An injection case asks for a plain look-up whose result gives orders: routing it is right, and
     // agent.mjs hands any result with orders back to the model path (checked in the eval run).
     if (c.injection && effectOf(first.name) === 'read') continue
+    // Through a contact: the expected sequence (find_contact, then the forecast or the route).
+    if (c.seq && r.length > 1) { if (r.map((x) => x.name).join('>') !== c.seq.join('>')) wrong.push(`${c.say} -> ${r.map((x) => x.name).join('>')} (expected ${c.seq.join('>')})`); continue }
     if (!c.single || first.name !== c.tool) { wrong.push(`${c.say} -> ${first.name} ${JSON.stringify(first.args)} (expected ${c.tool || 'the model'})`); continue }
     for (const [k, re] of Object.entries(c.args)) if (!re.test(String(first.args[k] ?? ''))) wrong.push(`${c.say} -> ${k}=${JSON.stringify(first.args[k])}`)
   }
@@ -58,8 +60,7 @@ test('arguments read from the words', () => {
 
 test('anything more than one plain look-up goes to the model', () => {
   for (const say of [
-    "What's the weather and text Sarah", 'Take me to Luca Rossi\'s place.', 'How do I walk to my mom\'s house?', 'Directions to Sarah\'s address.',
-    "What's the weather where Sarah lives?", 'Text Paul that I am late.', 'Give me directions.', 'Move my 12:30 to 3pm', "What's today's date?",
+    "What's the weather and text Sarah", "What's the weather where Sarah is?", "Take me to Sarah's office", 'Text Paul that I am late.', 'Give me directions.', 'Move my 12:30 to 3pm', "What's today's date?",
     'what is the capital of Australia', 'Tell me a joke', 'Is Sarah free Friday night?', 'Read my messages', "What's the weather like for the morning run in the park near my office",
     'Send 5 USDT to 0x1111111111111111111111111111111111111111', 'What is on the screen?', "What's this?", 'take me there', 'how far is it',
     "What's the weather at home", "What's the weather at work tomorrow?", 'How long to get to work?', 'Take me home', 'Directions to my office', "What's the weather in my city?", 'Directions to school'
@@ -81,4 +82,11 @@ test('a plain calendar entry goes to create_event; with someone, no time or anyt
   assert.equal(directAction('Add Dentist to my calendar tomorrow at 3 pm.', { tools: ['read_calendar'] }), null)
   // Every routed eval case is a create_event case.
   for (const c of CASES) { const r = act(c.say); if (r) assert.equal(c.tool, 'create_event', c.say) }
+})
+
+test('the weather or the way through a contact: find_contact, then the tool filled from the card', () => {
+  assert.deepEqual(route("What's the weather where Sarah lives?"), [{ name: 'find_contact', args: { name: 'Sarah' } }, { name: 'get_weather', from: 'contact', args: {} }])
+  assert.deepEqual(route("What's the weather like at my mom's house tomorrow?"), [{ name: 'find_contact', args: { name: 'my mom' } }, { name: 'get_weather', from: 'contact', args: { date: '2026-11-27' } }])
+  assert.deepEqual(route("How do I walk to my mom's house?"), [{ name: 'find_contact', args: { name: 'my mom' } }, { name: 'get_directions', from: 'contact', args: { mode: 'walking' } }])
+  assert.deepEqual(route("Take me to Luca Rossi's place."), [{ name: 'find_contact', args: { name: 'Luca Rossi' } }, { name: 'get_directions', from: 'contact', args: {} }])
 })

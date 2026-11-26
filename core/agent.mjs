@@ -4,6 +4,7 @@ import { shortlist, hinted, defsFor, tierOf, ROUTER, parseRoute } from './tools.
 import { systemPrompt, spoken } from './prompt.mjs'
 import { langOf } from './lang.mjs'
 import { directCalls, directAction } from './intent.mjs'
+import { townOf } from './web.mjs'
 
 const MAX_STEPS = 4
 const MAX_TOOL_CHARS = 2500 // a long web page or inbox would fill the context and slow every step
@@ -286,7 +287,19 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
     const direct = directCalls(text, { tools: ALL || [], now })
     if (direct) {
       const ran = []
-      for (const c of direct) {
+      // A step `from: 'contact'` takes the address from the contact card just found (exactly one
+      // person, with an address): the town for the forecast, the address for the route.
+      let person = null
+      for (const c0 of direct) {
+        let c = c0
+        if (c.from === 'contact') {
+          const card = ran.at(-1)?.r?.cards?.[0]
+          const address = card?.addresses?.[0]
+          if (!address) break
+          person = { name: card.name, address, town: townOf(address) }
+          c = { name: c.name, args: c.name === 'get_weather' ? { ...c.args, city: person.town || '' } : { ...c.args, destination: address } }
+          if (c.name === 'get_weather' && !person.town) break
+        }
         const t = performance.now()
         const r = await toolbox.run(c.name, c.args, ctx)
         ran.push({ c, r, ms: Math.round(performance.now() - t) })
@@ -302,7 +315,9 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
           if (r.cards?.length) emit({ t: 'cards', name: c.name, cards: r.cards })
           if (r.mapLater) ctx.later?.push(r.mapLater.then((map) => { if (map) emit({ t: 'map', name: c.name, map, url: r.url || null }) }).catch(() => {}))
         }
-        return { reply: ran.map(({ r }) => r.done.en).join(' '), calls, toolsShown: direct.map((c) => c.name), ms: performance.now() - t0, steps: 0, tokens: 0, direct: true }
+        // Through a contact, only the last answer is said, with whose town it is.
+        const reply = person ? `${person.name}${person.town ? ` lives in ${person.town}.` : '.'} ${ran.at(-1).r.done.en}` : ran.map(({ r }) => r.done.en).join(' ')
+        return { reply, calls, toolsShown: direct.map((c) => c.name), ms: performance.now() - t0, steps: 0, tokens: 0, direct: true }
       }
     }
   }

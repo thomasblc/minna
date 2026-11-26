@@ -99,6 +99,18 @@ const CALENDAR = [
 ]
 const WALLET = /^(?:what(?:'s| is| s|s) (?:my |the )?(?:wallet )?balance|(?:check|show)(?: me)? my (?:wallet )?balance|my (?:wallet )?balance|how much (?:usdt|usd₮|tether|money|crypto)? ?(?:do i have|is (?:there )?in my wallet|have i got)(?: in my wallet)?)$/
 const WORDS_NUM = (n) => (/^\d+$/.test(n) ? Number(n) : NUMBERS[n] || null)
+// Through a contact: the weather where someone lives, the way to someone's home. find_contact first,
+// then the forecast for the town or the route to the address (agent.mjs fills them from the card).
+const HOME = "(?:place|house|home|flat|apartment|address)"
+const VIA_CONTACT_WEATHER = [
+  new RegExp(`^(?:what(?:'s| is| s|s) )?(?:the )?(?:weather|forecast|temperature)(?: going to be| gonna be)?(?: like)? (?:where ${NAME} lives(?: now)?|at ${NAME}'s ${HOME})$`),
+  new RegExp(`^(?:will|is) it(?: going to| gonna)?(?: be)? (?:rain|raining|snow|snowing|sunny|cold|hot|warm|windy|nice) where ${NAME} lives$`)
+]
+const VIA_CONTACT_ROUTE = [
+  new RegExp(`^(?:take me|bring me|navigate|get me|(?<verb>drive|walk) me|(?:(?<kind>walking|driving|cycling) )?directions|route|show me the way|the way) to ${NAME}'s ${HOME}${BY}$`),
+  new RegExp(`^how (?:do|can|should) i (?<verb>get|go|walk|drive|bike|cycle) to ${NAME}'s ${HOME}${BY}$`),
+  new RegExp(`^how (?:long|far)(?: is it| does it take| would it take(?: me)?| will it take(?: me)?)?(?: to (?<verb>walk|drive|bike|cycle|get|go))? to ${NAME}'s ${HOME}${BY}$`)
+]
 
 /**
  * The tool calls for a plain English look-up, or null when the model should read the request.
@@ -116,6 +128,24 @@ export function directCalls (text, { tools = [], now = new Date() } = {}) {
   const when = tm ? tm[1] : ''
   const bare = tm ? (t.slice(0, tm.index) + t.slice(tm.index + tm[0].length)).replace(/\s+/g, ' ').trim() : t
 
+  if (has('find_contact') && has('get_weather')) {
+    for (const re of VIA_CONTACT_WEATHER) {
+      const m = re.exec(bare)
+      if (m && okName(m.groups.name)) {
+        const date = dayOf(when, now)
+        return [{ name: 'find_contact', args: { name: asSaid(raw, m.groups.name) } }, { name: 'get_weather', from: 'contact', args: date ? { date } : {} }]
+      }
+    }
+  }
+  if (has('find_contact') && has('get_directions')) {
+    for (const re of VIA_CONTACT_ROUTE) {
+      const m = re.exec(t)
+      if (!m || !okName(m.groups.name)) continue
+      const said = m.groups.by || m.groups.verb || m.groups.kind || (/ on foot$| walking$/.test(t) ? 'walk' : / driving$/.test(t) ? 'drive' : '')
+      const mode = MODE[said] || MODE[{ walking: 'walk', driving: 'drive', cycling: 'cycle' }[said]] || ''
+      return [{ name: 'find_contact', args: { name: asSaid(raw, m.groups.name) } }, { name: 'get_directions', from: 'contact', args: mode ? { mode } : {} }]
+    }
+  }
   if (has('get_weather')) {
     for (const re of WEATHER) {
       const m = re.exec(bare)
