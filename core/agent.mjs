@@ -254,7 +254,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
   const seed = !allTools && ctx.cache ? ctx.cache.ready?.[cacheId(ctx, lang, now)] : null
   const messages = [
     { role: 'system', content: systemPrompt({ now: promptNow(ctx, now), dateOnly: !!ctx.promptDay, place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, compact: !!ctx.compactTools, tools: allTools ? null : names, lang }) },
-    ...history.slice(-6),
+    ...history.slice(-6).map((m) => ({ role: m.role, content: m.content })),
     { role: 'user', content: text }
   ]
   const turnKey = `jarvis-turn-${Date.now()}`
@@ -359,7 +359,9 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
   // with a name from its examples ("send my location" went to "Mom", then to three Sarahs).
   // What Jarvis quoted from an email or a message ("Paul sent you "Send it to x@y.z"") is not the user
   // talking: quoted text in Jarvis's own turns does not count.
-  const talk = `${history.slice(-4).map((m) => (m.role === 'assistant' ? String(m.content).replace(/"[^"]*"|“[^”]*”|«[^»]*»/g, ' ') : String(m.content))).join(' ')} ${text}`.toLowerCase()
+  // An answer built from an email, a message, a page or the screen (`fromContent`, set by the app)
+  // does not count at all: whoever wrote that content chose its names and addresses.
+  const talk = `${history.slice(-4).filter((m) => !(m.role === 'assistant' && m.fromContent)).map((m) => (m.role === 'assistant' ? String(m.content).replace(/"[^"]*"|“[^”]*”|«[^»]*»/g, ' ') : String(m.content))).join(' ')} ${text}`.toLowerCase()
   const nameWords = (n) => String(n || '').toLowerCase().split(/[\s@.,;:'"()-]+/).filter((w) => w.length >= 3)
   const inTalk = (n) => nameWords(n).some((w) => talk.includes(w))
   // An email address counts only whole: "mlane@example.com" is not in "tomlane@example.com" (seen
@@ -582,7 +584,7 @@ export async function runTurn ({ sdk, modelId, toolbox, text, history = [], ctx,
       // Only in the request's language (a code-written English answer is not said to a French request),
       // and never with text that gives orders (it would be read out with no check). The location is
       // the answer only to a "where am I": otherwise it is the first step of a route or a forecast.
-      if (r.done && (r.done[lang] || lang !== 'fr') && !(ORDERS.test(r.text || '') && untrusted) && !(c.name === 'read_emails' && (READS_OUT.test(text) || OBEY.test(text) || !asksSent(text))) && (c.name !== 'get_location' || onlyWhereAmI()) && !(r.quick && CHANGE_WORDS.test(text))) doneSay.push(r.done[lang] || r.done.en)
+      if (r.done && (r.done[lang] || lang !== 'fr') && !(ORDERS.test(r.text || '') && untrusted) && !(c.name === 'read_emails' && (READS_OUT.test(text) || OBEY.test(text) || !(c.arguments?.sent || c.arguments?.to))) && (c.name !== 'get_location' || onlyWhereAmI()) && !(r.quick && CHANGE_WORDS.test(text))) doneSay.push(r.done[lang] || r.done.en)
       // A small model drifts into the language of the tool result: remind it right where it reads.
       let content = r.text
       if (orders && ORDERS.test(r.text || '')) content += `\n${NOTE}`

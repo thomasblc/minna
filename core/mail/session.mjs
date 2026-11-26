@@ -26,8 +26,9 @@ function entryFor (opts) {
   return e
 }
 
+// Mail disconnected, or another password: the account entry is dead for good (a request already
+// queued or connecting on it fails, nothing re-arms it) and leaves the pool with its password.
 function drop (e) {
-  // Dead for good: a request already queued or connecting on it fails, and nothing re-arms it.
   e.dead = true
   clearTimeout(e.timer); e.timer = null
   try { e.c?.logout() } catch {}
@@ -35,13 +36,20 @@ function drop (e) {
   if (pool.get(e.key) === e) pool.delete(e.key)
 }
 
+// The connection goes, the account stays: the next request opens a new connection on this same entry.
+function retire (e) {
+  clearTimeout(e.timer); e.timer = null
+  try { e.c?.logout() } catch {}
+  e.c = null
+}
+
 function arm (e) {
   clearTimeout(e.timer)
   if (e.dead) return
   e.timer = setTimeout(() => {
     e.queue = e.queue.then(async () => {
-      if (!e.c || e.c.closed || Date.now() - e.used > KEEP_FOR) { drop(e); return }
-      try { await e.c.noop(FIRST_WAIT); e.last = Date.now(); arm(e) } catch { drop(e) }
+      if (!e.c || e.c.closed || Date.now() - e.used > KEEP_FOR) { retire(e); return }
+      try { await e.c.noop(FIRST_WAIT); e.last = Date.now(); arm(e) } catch { retire(e) }
     }, () => {})
   }, KEEPALIVE)
   e.timer.unref?.()

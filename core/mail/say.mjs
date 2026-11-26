@@ -11,7 +11,7 @@ export const speakable = (t, n) => clean(String(t || '')
   .replace(/\b0x[0-9a-f]{6,}\b|\b[13][a-km-zA-HJ-NP-Z1-9]{25,34}\b|\bbc1[a-z0-9]{20,}\b/gi, 'an address')
   .replace(/[<>{}[\]\\|`"]/g, ' '), n)
 export const speakableName = (name, address) => {
-  const n = clean(String(name || '').replace(/[^\p{L}\p{N} .'&-]/gu, ' '), 40).split(' ').slice(0, 4).join(' ')
+  const n = clean(String(name || '').normalize('NFC').replace(/[^\p{L}\p{M}\p{N} .'’&-]/gu, ' '), 40).split(' ').slice(0, 4).join(' ')
   if (n && !/\b(jarvis|assistant|system)\b/i.test(n) && !/@/.test(String(name))) return n
   const domain = /@([\w.-]+)$/.exec(String(address || ''))?.[1]
   return domain ? `someone at ${speakable(domain, 40).replace(/^an address$/, 'an unknown address')}` : 'someone'
@@ -21,14 +21,16 @@ const at = (when, d) => when(d).replace(/ (\d{2}:\d{2})$/, ' at $1')
 /**
  * list: emails newest first ({ from, subject, at, read }). who: ' from Paul' or ''. about: the topic
  * asked about or null. unread: only unread ones were asked for. limit: how many were fetched at most.
+ * named: the contact's name when the search was by that contact's own addresses (an exact match);
+ * otherwise the sender is said as the email names it (a name search also finds "Alexa Shopping").
  */
-export function sayInbox (list, { who = '', about = null, unread = false, limit = 5, when }) {
+export function sayInbox (list, { who = '', named = null, about = null, unread = false, limit = 5, when }) {
   if (!list.length) return `No ${unread ? 'unread ' : ''}emails${who}${about ? ` about ${about}` : ''}.`
   const one = (m) => `"${speakable(m.subject, 80) || 'no subject'}" ${at(when, m.at)}`
   const from = (m) => speakableName(m.from, m.address)
   const [top] = list
   // A sender asked about by name is the contact's own name (`who`), not what the email calls itself.
-  if (who) return `${speakableName(who.replace(/^ from /, ''), top.address)} ${list.length > 1 ? 'last sent you' : 'sent you'} ${one(top)}.`
+  if (who) return `${named ? speakableName(named, top.address) : from(top)} ${list.length > 1 ? 'last sent you' : 'sent you'} ${one(top)}.`
   if (unread) {
     const n = list.length >= limit ? `${limit} or more unread emails` : list.length === 1 ? 'One unread email' : `${list.length} unread emails`
     return `${n}. The newest: ${from(top)}, ${one(top)}.`

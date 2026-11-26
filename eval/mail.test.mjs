@@ -201,3 +201,12 @@ test('FETCH replies in other shapes: an echoed partial size, a quoted short text
   const b = await feed(`* 1 FETCH (UID 7 FLAGS () BODY[HEADER.FIELDS (SUBJECT FROM)] {${head.length}}\r\n${head} BODY[TEXT]<0> "Short \\"one\\"")\r\nTAG OK\r\n`)
   assert.match(b[0].raw.toString(), /Subject: Hello[\s\S]*Short "one"/)
 })
+
+test('the sender said: the contact only on an exact match; names keep their marks', async () => {
+  const { sayInbox, speakableName } = await import('../core/mail/say.mjs')
+  const when = () => 'today 09:05'
+  const amazon = [{ from: 'Alexa Shopping', address: 'store@amazon.com', subject: 'Your order', at: new Date(), read: true }]
+  assert.equal(sayInbox(amazon, { who: ' from Alex', when }), 'Alexa Shopping sent you "Your order" today at 09:05.')
+  assert.equal(sayInbox(amazon, { who: ' from Alex Martin', named: 'Alex Martin', when }), 'Alex Martin sent you "Your order" today at 09:05.')
+  for (const n of ['प्रिया शर्मा', 'محمّد', 'Renée'.normalize('NFD'), 'O’Brien', "O'Brien", 'José Álvarez']) assert.equal(speakableName(n, 'a@b.co'), n.normalize('NFC'), n)
+})
