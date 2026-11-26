@@ -1494,7 +1494,7 @@ export default function App () {
             : null}
           {friendList.map((f) => (
             <View key={f.publicKey || f.name} style={[s.row, { gap: 8 }]}>
-              <Text style={[s.rowTitle, { flex: 1 }]}>{f.name}</Text><Text style={s.muted}>{f.online ? 'Online' : 'Offline'}</Text>
+              <Text style={[s.rowTitle, { flex: 1 }]}>{f.name}</Text><Text style={s.muted}>{f.online ? 'Online' : f.met === false ? 'Not met yet' : 'Offline'}</Text>
               <Pressable
                 accessibilityRole="button" accessibilityLabel={`Remove ${f.name}`} hitSlop={4} style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn]}
                 onPress={() => Alert.alert(`Remove ${f.name}?`, `${f.name}'s Jarvis can no longer ask you anything. To add them back, you make a new code.`, [
@@ -1505,7 +1505,7 @@ export default function App () {
             </View>
           ))}
           {friendCode?.mine
-            ? <Text style={s.muted} selectable>Code shared. It works once, for one friend.</Text>
+            ? <Text style={s.muted} selectable>Code shared. It works once, within 10 minutes, while Jarvis stays open.</Text>
             : null}
           {friendCode?.inviting
             ? (

@@ -191,3 +191,67 @@ test('stopping the worker closes every open invite', async () => {
   a.f.destroy()
   assert.equal(a.f.openInvites(), 0)
 })
+
+test('a flood from a stranger: one line read, one log line, cut at once; the buffer is capped', async () => {
+  const logs = []
+  const files = { friends: [] }
+  let sw
+  class S extends FakeSwarm { constructor (o) { super(o); sw = this } }
+  const clock = fakeClock()
+  const a = createFriends({ name: 'A', store: { read: (n) => files[n] ?? null, write: (n, v) => { files[n] = v } }, deps: { crypto, Hyperswarm: S, hcrypto, ...clock }, onLog: (e) => logs.push(e) })
+  await a.invite('Bob')
+  const s1 = hcrypto.keyPair().publicKey.toString('hex')
+  const conn = connect(sw, s1, null)
+  let destroys = 0; conn.destroy = () => { destroys++; conn.emit('close') }
+  const junk = Array.from({ length: 1000 }, () => JSON.stringify({ type: 'hello', name: 'X', publicKey: s1, proofs: ['00'] })).join('\n') + '\n'
+  conn.emit('data', Buffer.from(junk.slice(0, 3000) + '\n'))
+  assert.equal(destroys, 1)
+  assert.equal(logs.filter((l) => /without a valid invite/.test(l.what)).length, 1)
+  const s2 = hcrypto.keyPair().publicKey.toString('hex')
+  const big = connect(sw, s2, null)
+  big.emit('data', Buffer.from('x'.repeat(5000))) // no newline, over the stranger cap
+  assert.equal(big.destroyed, true)
+})
+test('at most 4 strangers at once while an invite is open', async () => {
+  const a = jarvis('A')
+  await a.f.invite('Bob')
+  for (let i = 0; i < 4; i++) connect(a.swarm(), hcrypto.keyPair().publicKey.toString('hex'), null)
+  assert.equal(a.swarm().firewall(hcrypto.keyPair().publicKey), true)
+})
+test('removing a friend closes every open invite (an older code cannot bring them back)', async () => {
+  const b = hcrypto.keyPair(); const bpk = b.publicKey.toString('hex')
+  const a = jarvis('A', [{ name: 'Bob', publicKey: bpk, topic: 'aa' }])
+  const old = await a.f.invite('Bob')
+  await a.f.removeFriend(bpk)
+  assert.equal(a.f.openInvites(), 0)
+  await a.f.invite('Ann') // a new invite for someone else
+  const conn = connect(a.swarm(), bpk, { type: 'hello', name: 'B', publicKey: bpk, proofs: [proof(secretOf(old), bpk)] })
+  assert.equal(a.f.list().length, 0)
+  assert.equal(conn.destroyed, true)
+})
+test('a new invite lifts the swarm\'s bans, so our firewall decides again', async () => {
+  const a = jarvis('A')
+  const peer = { banned: true, ban (v) { this.banned = !!v } }
+  a.swarm().peers = new Map([['x', peer]])
+  await a.f.invite('Bob')
+  assert.equal(peer.banned, false)
+})
+
+test('accepting a code from a friend removed earlier lets them in again (no block, no ban)', async () => {
+  const a = jarvis('A')
+  const b = jarvis('B', [{ name: 'A', publicKey: a.f.publicKey, topic: 'aa' }])
+  await b.f.removeFriend(a.f.publicKey)
+  const peer = { banned: true, ban (v) { this.banned = !!v } }
+  b.swarm().peers = new Map([[a.f.publicKey, peer]])
+  await b.f.accept(await a.f.invite('Bob'))
+  assert.equal(b.swarm().firewall(Buffer.from(a.f.publicKey, 'hex')), false)
+  assert.equal(peer.banned, false)
+})
+test('a friend added by a code is "not met yet" until their Jarvis says hello', async () => {
+  const a = jarvis('A')
+  const b = jarvis('B')
+  await b.f.accept(await a.f.invite('Bob'))
+  assert.equal(b.f.list()[0].met, false)
+  connect(b.swarm(), a.f.publicKey, { type: 'hello', name: 'A', publicKey: a.f.publicKey, proofs: [] })
+  assert.equal(b.f.list()[0].met, true)
+})

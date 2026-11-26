@@ -115,6 +115,14 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   // A connection from an unknown key must prove an open invite within HELLO_MS, or it is cut.
   const HELLO_MS = 5000
   const blocked = new Set() // keys removed this session: refused until the user makes a new invite
+  // Strangers: at most MAX_UNVERIFIED connections at once, each with a small buffer; the "closed" log
+  // line at most once per 10 s (a flood must not fill the log or the activity list).
+  const MAX_UNVERIFIED = 4
+  const STRANGER_BUF = 4096
+  const FRIEND_BUF = 64e3
+  let unverified = 0
+  let closedLogAt = -Infinity
+  const logClosed = () => { if (now() - closedLogAt >= 10000) { closedLogAt = now(); onLog({ kind: 'p2p', what: 'A connection without a valid invite was closed' }) } }
   const closeInvite = (secret, { used = false } = {}) => {
     const inv = invites.get(secret)
     if (!inv) return
@@ -129,25 +137,37 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   const known = (pkHex) => friends.some((f) => f.publicKey === pkHex)
   // Strangers are refused before any data is exchanged; while an invite is open, the newcomer may
   // connect once to prove it holds the invite's secret.
-  const swarm = new Hyperswarm({ keyPair, firewall: (remote) => { const k = hex(remote); return blocked.has(k) || (!known(k) && openInvites() === 0) } })
+  const swarm = new Hyperswarm({ keyPair, firewall: (remote) => { const k = hex(remote); return blocked.has(k) || (!known(k) && (openInvites() === 0 || unverified >= MAX_UNVERIFIED)) } })
 
   swarm.on('connection', (conn, info) => {
     const pk = hex(conn.remotePublicKey)
     let buf = ''
+    let dead = false
     const send = (msg) => conn.write(JSON.stringify(msg) + '\n')
+    const stranger = !known(pk)
+    let counted = stranger
+    if (counted) unverified++
+    const settle = () => { if (counted) { counted = false; unverified-- } }
+    const kill = () => { if (dead) return; dead = true; settle(); try { conn.destroy?.() } catch {} }
     conn.on('data', (d) => {
+      if (dead) return
       buf += d.toString()
+      // A stranger gets one short line (its hello); a friend a bounded one.
+      if (buf.length > (known(pk) ? FRIEND_BUF : STRANGER_BUF)) { if (!known(pk)) logClosed(); kill(); return }
       let i
-      while ((i = buf.indexOf('\n')) >= 0) {
+      while (!dead && (i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1)
-        try { handle(pk, JSON.parse(line), send, conn) } catch (e) { onLog({ kind: 'p2p-error', what: String(e.message).slice(0, 120) }) }
+        const wasFriend = known(pk)
+        try { handle(pk, JSON.parse(line), send, conn, kill) } catch (e) { if (wasFriend) onLog({ kind: 'p2p-error', what: String(e.message).slice(0, 120) }) }
+        // A stranger's first line must have made it a friend (a valid hello with a proof), or it is cut.
+        if (!wasFriend && !known(pk)) { logClosed(); kill() } else if (!wasFriend) settle()
       }
     })
     conn.on('error', () => {})
     // A stranger (let in only because an invite is open) proves it in its hello or is cut. Nothing is
     // kept about it, and the log says nothing about who it was.
-    const deadline = known(pk) ? null : later(() => { if (!known(pk)) { onLog({ kind: 'p2p', what: 'A connection without a valid invite was closed' }); conn.destroy?.() } }, HELLO_MS)
-    conn.on('close', () => { cancel(deadline); if (peers.get(pk)?.conn === conn) peers.delete(pk) })
+    const deadline = stranger ? later(() => { if (!known(pk)) { logClosed(); kill() } }, HELLO_MS) : null
+    conn.on('close', () => { dead = true; settle(); cancel(deadline); if (peers.get(pk)?.conn === conn) peers.delete(pk) })
     if (known(pk)) { peers.set(pk, { conn, send }); onLog({ kind: 'p2p', what: `Connected to ${friendName(pk)}'s Jarvis` }) }
     // A newcomer on an invite topic introduces itself with the proof.
     // iproofs: this Jarvis proves it holds the secrets of its own open invites, so a friend who
@@ -165,7 +185,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   const pendingAccepts = [] // secrets of invites this Jarvis accepted, to prove on first contact
   const friendName = (pk) => friends.find((f) => f.publicKey === pk)?.name || pk.slice(0, 8)
 
-  function handle (pk, msg, send, conn = null) {
+  function handle (pk, msg, send, conn = null, kill = null) {
     if (msg.type === 'hello') {
       // A friend already known who uses a new invite (they lost their list but kept their key): the
       // invite is closed (left open, the firewall kept letting strangers try for the whole session) and
@@ -193,7 +213,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
         // Only an open invite's holder gets in: the proof is an HMAC of its key with the secret.
         openInvites() // expired invites prove nothing
         const secret = [...invites.keys()].find((s) => (msg.proofs || []).includes(proofOf(s, pk)))
-        if (!secret || msg.publicKey !== pk || blocked.has(pk)) { onLog({ kind: 'p2p', what: 'A connection without a valid invite was closed' }); conn?.destroy?.(); return }
+        if (!secret || msg.publicKey !== pk || blocked.has(pk)) { logClosed(); (kill || (() => conn?.destroy?.()))(); return }
         const inv = invites.get(secret)
         closeInvite(secret, { used: true })
         // The name is the one this user gave when inviting; the peer's own name is only kept as info,
@@ -202,6 +222,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
         save()
         onLog({ kind: 'p2p', what: `${msg.name}'s Jarvis is now a friend` })
       }
+      { const f = friends.find((x) => x.publicKey === pk); if (f && f.met === false) { f.met = true; save() } }
       // The connection itself is kept: with conn null, the close handler never matched and a friend
       // who left stayed online (asks then waited 8 s on a dead connection).
       peers.set(pk, { conn, send })
@@ -234,7 +255,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   return {
     name,
     publicKey: id.publicKey,
-    list: () => friends.map((f) => ({ name: f.name, theirName: f.theirName || null, online: peers.has(f.publicKey), publicKey: f.publicKey })),
+    list: () => friends.map((f) => ({ name: f.name, theirName: f.theirName || null, online: peers.has(f.publicKey), publicKey: f.publicKey, met: f.met !== false })),
     /** How many invites are still open (an invite closes once used, or after 10 minutes unused). */
     openInvites,
     /**
@@ -246,6 +267,8 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       if (!f) return false
       friends = friends.filter((x) => x.publicKey !== publicKey); save()
       blocked.add(publicKey)
+      // Every open invite closes too: one made before (maybe for this friend) must not let them back.
+      for (const s of [...invites.keys()]) closeInvite(s)
       const p = peers.get(publicKey); peers.delete(publicKey)
       try { p?.conn?.destroy?.() } catch {}
       for (const t of f.topics || [f.topic]) await Promise.resolve(swarm.leave?.(Buffer.from(t, 'hex'))).catch(() => {})
@@ -264,6 +287,9 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     async invite (forName = null) {
       const secret = crypto.randomBytes(32).toString('hex')
       blocked.clear() // a new invite is the user choosing to let someone in again
+      // Hyperswarm bans a key it refused for the rest of the session and then skips our firewall: lift
+      // those bans, our firewall decides again (a removed friend can be added back with this invite).
+      for (const p of swarm.peers?.values?.() || []) if (p.banned) p.ban?.(false)
       invites.set(secret, { at: now(), name: forName, timer: later(() => closeInvite(secret), INVITE_MS) })
       swarm.join(topicOf(secret), { server: true, client: true })
       await swarm.flush().catch(() => {})
@@ -277,7 +303,12 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       // session only, so a crafted code (a friend's key with someone else's secret) cannot move or cut
       // that friendship. The friend gets the proof now if already connected (hello goes out only when
       // a connection opens), so their invite closes.
-      if (!known(k)) { friends.push({ name: localName(myName, n), theirName: String(n || '').slice(0, 40), publicKey: k, topic: hex(topicOf(s)), added: new Date().toISOString() }); save() }
+      // met: false until their Jarvis says hello: the code may have expired on their side (it lasts
+      // 10 minutes), and the app then shows "not met yet" instead of a friend that is only offline.
+      if (!known(k)) { friends.push({ name: localName(myName, n), theirName: String(n || '').slice(0, 40), publicKey: k, topic: hex(topicOf(s)), added: new Date().toISOString(), met: false }); save() }
+      // The user chose this friend: a removal earlier in the session no longer applies, and the
+      // swarm's ban on that key (from our firewall refusing it) is lifted.
+      blocked.delete(k); swarm.peers?.get?.(k)?.ban?.(false)
       pendingAccepts.push(s)
       peers.get(k)?.send({ type: 'hello', name, publicKey: id.publicKey, proofs: [proofOf(s, id.publicKey)], iproofs: [...invites.keys()].map((x) => proofOf(x, id.publicKey)) })
       swarm.join(topicOf(s), { server: true, client: true })
