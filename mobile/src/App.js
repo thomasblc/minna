@@ -443,7 +443,8 @@ export default function App () {
     // A friend's Jarvis asks for this user's email: a card, Share or Don't share; nothing leaves without
     // the tap, and the card expires with the request (2 minutes).
     // A tool waiting on a friend (the email they may share) says so in the chat.
-    ctx.current.onStatus = (text) => add({ k: 'note', status: true, text: String(text).slice(0, 120) })
+    // keep: a result line that stays ("Alex shared ..."); otherwise a waiting line, removed at the turn's end.
+    ctx.current.onStatus = (text, keep = false) => add({ k: 'note', ...(keep ? {} : { status: true }), text: String(text).slice(0, 120) })
     friendsBox.onContactRequest = (reqs) => {
       for (const r of reqs) {
         const email = myEmail()

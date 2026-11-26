@@ -461,8 +461,11 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
         // they tap, 2 minutes); only a checked email address comes back.
         if (asked.has(n)) {
           const r = await asked.get(n)
-          if (r.email) { invitees.push({ name: String(r.name || n).slice(0, 40), email: r.email }); continue }
-          missing.push(r.error ? `${n}'s Jarvis is not reachable` : `${n} did not share an email`); continue
+          const who = String(r.name || n).slice(0, 40)
+          if (r.email) { ctx?.onStatus?.(`${who} shared ${r.email}`, true); invitees.push({ name: who, email: r.email }); continue }
+          const why = r.error ? (/wait a minute/.test(r.error) ? `${who}'s Jarvis asked to wait a minute` : `${who}'s Jarvis is not reachable`) : `${who} did not share an email`
+          ctx?.onStatus?.(why, true)
+          missing.push(why); continue
         }
         if (!f.length) { missing.push(`no contact named ${n}`); continue }
         missing.push(`${f[0].name} has no email`)
