@@ -84,7 +84,9 @@ export const vaultOpen = (title, subtitle = '') => Native.vaultOpen ? Native.vau
 export const vaultDrop = () => { try { return !!Native.vaultDrop?.() } catch { return false } }
 // Android: no screenshot or screen recording of Jarvis while on (the recovery phrase on screen).
 export const secureScreen = (on) => { try { return !!Native.secureScreen?.(!!on) } catch { return false } }
-// Android: the P2P identity kept encrypted by a Keystore key. Elsewhere (iOS for now) these say
-// "not available" (undefined) and the identity stays in the p2p folder as before.
+// The P2P identity kept encrypted by the platform (Android Keystore, iOS Keychain).
+// Load: the JSON text, null when none was ever kept, rejects when one is kept but cannot be read.
+// Save: null when saved, else the reason; one already kept is replaced only with replace: true.
+// Without the native side: undefined / 'not available', and the identity stays in the p2p folder.
 export const p2pIdentityLoad = () => (Native.p2pIdentityLoad ? Native.p2pIdentityLoad() : Promise.resolve(undefined))
-export const p2pIdentitySave = (json) => (Native.p2pIdentitySave ? Native.p2pIdentitySave(json) : Promise.resolve('not available'))
+export const p2pIdentitySave = (json, { replace = false } = {}) => (Native.p2pIdentitySave ? Native.p2pIdentitySave(json, !!replace) : Promise.resolve('not available'))

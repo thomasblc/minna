@@ -3,7 +3,8 @@
 #   JARVIS_SIGNING=~/.config/jarvis-signing/jarvis-release.properties ./gradlew assembleRelease
 # The password is random, written only into the .properties file (mode 600), never printed.
 # Back the folder up somewhere safe: an app signed with this key can only be updated with it.
-# Switching a phone from the debug-signed build needs an uninstall first (app data is lost).
+# Switching a phone from the debug-signed build needs an uninstall first, and that loses the app data:
+# the wallet (write its 12-word recovery phrase down first), the friends identity, the mail password.
 set -euo pipefail
 DIR="$HOME/.config/jarvis-signing"
 STORE="$DIR/jarvis-release.p12"

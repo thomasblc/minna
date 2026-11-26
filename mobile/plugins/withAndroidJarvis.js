@@ -32,12 +32,13 @@ function withoutVulkan (config) {
 }
 
 // Release signing with Jarvis's own key, kept outside the repo (scripts/make-release-key.sh writes it
-// to ~/.config/jarvis-signing/). Used only when the build is run with JARVIS_SIGNING=<its .properties>;
-// without it, the release is signed with the debug key as before. Passwords are read from that file
-// at build time, never written into the project.
+// to ~/.config/jarvis-signing/). A release build needs JARVIS_SIGNING=<its .properties> and fails
+// without it: the template's debug key is public, and an APK signed with it would install over Jarvis
+// as an update with access to its Keystore keys (wallet prompt, P2P identity). Passwords are read from
+// that file at build time, never written into the project.
 function withReleaseSigning (config) {
   return withAppBuildGradle(config, (cfg) => {
-    if (!cfg.modResults.contents.includes('JARVIS_SIGNING')) {
+    if (!cfg.modResults.contents.includes("System.getenv('JARVIS_SIGNING')")) {
       cfg.modResults.contents += `
 // Jarvis: release signing from a key outside the repo (see plugins/withAndroidJarvis.js)
 def jarvisSigning = System.getenv('JARVIS_SIGNING')
@@ -47,6 +48,12 @@ if (jarvisSigning) {
   android {
     signingConfigs { jarvisRelease { storeFile new File(props['storeFile']); storePassword props['storePassword']; keyAlias props['keyAlias']; keyPassword props['keyPassword'] } }
     buildTypes { release { signingConfig signingConfigs.jarvisRelease } }
+  }
+} else {
+  gradle.taskGraph.whenReady { graph ->
+    if (graph.allTasks.any { it.project == project && it.name ==~ /(assemble|bundle|package|install)Release.*/ }) {
+      throw new GradleException('Jarvis release builds need JARVIS_SIGNING=<path to jarvis-release.properties> (mobile/scripts/make-release-key.sh). The debug key is public.')
+    }
   }
 }
 `

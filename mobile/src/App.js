@@ -232,10 +232,17 @@ const friendsBox = {
   // The P2P identity on Android: kept encrypted by a Keystore key (JarvisKeys.kt), never in the p2p
   // folder. undefined: not available here (iOS for now), the worker keeps it in the folder as before;
   // null: none yet, the worker makes one and hands it back to be kept.
+  // A kept identity that cannot be read stops friends (an error), never makes a new one: a new identity
+  // would end every pairing for good.
   async identity () {
-    const kept = await p2pIdentityLoad().catch(() => undefined)
+    let kept
+    try { kept = await p2pIdentityLoad() } catch { throw new Error('The friends identity on this phone could not be read, so friends are off.') }
     if (kept === undefined) return undefined
-    if (kept) { try { const id = JSON.parse(kept); if (id?.secretKey && id?.publicKey) return id } catch {} }
+    if (kept) {
+      let id = null; try { id = JSON.parse(kept) } catch {}
+      if (id?.secretKey && id?.publicKey) return id
+      throw new Error('The friends identity on this phone is damaged, so friends are off.')
+    }
     // An identity made before (in the p2p folder) moves into the Keystore, then the file goes.
     const old = new File(Paths.document, 'p2p', 'identity.json')
     if (!old.exists) return null
@@ -249,21 +256,31 @@ const friendsBox = {
     log('FRIENDS identity could not be moved: kept in the p2p folder')
     return undefined // nothing lost: the worker reads the file as before
   },
-  async start () {
-    if (this.started) return
+  // One start at a time: two at once (the launch and a question to a friend) could both see no
+  // identity and make two.
+  start () {
+    if (this.started) return Promise.resolve()
+    this.starting ??= this.startNow().finally(() => { this.starting = null })
+    return this.starting
+  },
+  async startNow () {
     await startBare()
     const identity = await this.identity()
+    this.kept = identity
     const r = await bare.friendsStart(this.dir(), getState('me.name', 'Me'), await this.busy(), identity)
     if (r.created) {
       const err = await p2pIdentitySave(JSON.stringify(r.created)).catch((e) => String(e?.message || e))
       log(err ? `FRIENDS new identity not kept: ${err}` : 'FRIENDS new identity kept in the Keystore')
+      // Not kept: friends made now would be lost at the next launch. Friends stay off instead.
+      if (err) throw new Error('The friends identity could not be kept on this phone, so friends are off.')
+      this.kept = r.created
     }
     this.started = true
     this.publicKey = r.publicKey
     log(`FRIENDS started, ${r.friends.length} friend(s)${identity !== undefined ? ', identity from the Keystore' : ''}`)
   },
   /** The calendar changed (or an hour passed): the friends' answers follow it. */
-  async refreshBusy () { if (this.started) await bare.friendsStart(this.dir(), getState('me.name', 'Me'), await this.busy()).catch(() => {}) },
+  async refreshBusy () { if (this.started) await bare.friendsStart(this.dir(), getState('me.name', 'Me'), await this.busy(), this.kept).catch(() => {}) },
   async ask (friend, intent, payload) { await this.start(); return bare.friendsAsk(friend, intent, payload) },
   async list () { await this.start(); return bare.friendsList() },
   async invite (name) { await this.start(); return (await bare.friendsInvite(name)).code },
@@ -404,6 +421,8 @@ export default function App () {
     refreshPerms()
   }
   const history = useRef([])
+  // Bumped by Clear chat: a turn still running when the chat is cleared must not leave a card behind.
+  const cleared = useRef(0)
   // The send waiting for a yes (the card's buttons, or "yes, send it" said or typed, as on the Mac).
   const pendingRef = useRef(null)
   const ctx = useRef({ router: 'all', tools: toolsNow(), me: mailBox.conf?.address || null, write: null, answer: getState('phone.writer', false) ? phoneAnswer : null, thinkBudget: THINK, thinkAfter: THINK_AFTER, directIntents: DIRECT, promptDay: PROMPT_DAY, onPrefixReady: (ready) => setState('prefix.ready', { ...ready }), compactTools: Platform.OS === 'android', friends: getState('friends.names', []), dialect: 'qwen35', cache: { ready: {} }, trace: (line) => log(`TRACE ${line}`) })
@@ -575,6 +594,7 @@ export default function App () {
     if (waiting) { pendingRef.current = null; consumed.current.add(waiting.action); shown.current.delete(waiting.action?.sealId); setItems((xs) => xs.map((x) => (x.pending === waiting.action ? { ...x, pending: null, sent: waiting.action, done: 'cancelled' } : x))) }
     if (!text.trim()) text = 'What is in this photo?'
     setBusy(true)
+    const generation = cleared.current
     stopPlaying()
     add({ k: 'user', text, photo: ctx.current.photo ? ctx.current.photoUri : null })
     add({ k: 'jarvis', text: '', cards: [], tools: [] })
@@ -605,10 +625,12 @@ export default function App () {
     const ms = Date.now() - t0
     if (ctx.current.cache?.lastTurn) { sdk.deleteCache({ kvCacheKey: ctx.current.cache.lastTurn }).catch(() => {}); ctx.current.cache.lastTurn = null }
     // The card shows a sealed copy (core/seal.mjs): a yes runs exactly what it shows, or nothing.
+    // Cleared while it ran: nothing is shown, so nothing may wait for a yes.
+    if (generation !== cleared.current && r.pending) r = { ...r, pending: null, reply: '' }
     if (r.pending) { const s = seal(r.pending); shown.current.set(s.action.sealId, s.text); r = { ...r, pending: s.action } }
     patchLast((x) => ({ ...x, text: r.pending ? '' : overCards(r.reply, x.cards, langOf(text)), pending: r.pending || null, ms }))
     if (!quiet) pendingRef.current = r.pending ? { action: r.pending, at: Date.now() } : null
-    history.current.push({ role: 'user', content: text }, { role: 'assistant', content: r.reply })
+    if (generation === cleared.current) history.current.push({ role: 'user', content: text }, { role: 'assistant', content: r.reply })
     setPhoto(null); ctx.current.photo = null; ctx.current.photoUri = null
     setBusy(false)
     const said = r.pending ? `waits for yes: ${r.pending.app || 'sms'}${contentOn() ? ` to ${r.pending.app === 'wallet' ? 'an address' : r.pending.to}` : ''}` : (r.calls || []).some((c) => PRIVATE.has(c.name)) ? `(${String(r.reply).length} chars)` : hide(JSON.stringify(String(r.reply).slice(0, 160)))
@@ -629,6 +651,7 @@ export default function App () {
         text: 'Clear',
         style: 'destructive',
         onPress: () => {
+          cleared.current++
           if (pendingRef.current) consumed.current.add(pendingRef.current.action)
           pendingRef.current = null
           shown.current.clear()
@@ -1154,7 +1177,7 @@ export default function App () {
       <StatusBar style={C.mode === 'dark' ? 'light' : 'dark'} />
       <View style={s.top}>
         <Text style={s.h1} accessibilityRole="header">Jarvis</Text>
-        {items.length
+        {items.length && !busy
           ? <Pressable accessibilityRole="button" accessibilityLabel="Clear chat" hitSlop={4} style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn]} onPress={clearChat}><MaterialIcons name="delete-outline" size={20} color={C.text} /></Pressable>
           : null}
         <Pressable accessibilityRole="button" accessibilityLabel="Settings" hitSlop={4} style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn]} onPress={() => setSettings(true)}><MaterialIcons name="tune" size={20} color={C.text} /></Pressable>

@@ -23,7 +23,8 @@ object JarvisKeys {
 
   private fun file(ctx: Context) = File(ctx.filesDir, FILE)
 
-  private fun key(create: Boolean): SecretKey? {
+  // Expo runs async functions in parallel: two saves at once could make two keys for one alias.
+  @Synchronized private fun key(create: Boolean): SecretKey? {
     val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
     if (!create) return null
@@ -35,26 +36,29 @@ object JarvisKeys {
     return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply { init(spec) }.generateKey()
   }
 
-  /** The identity kept on this phone, or null when there is none (or it cannot be opened). */
-  fun load(ctx: Context): String? {
+  /**
+   * The identity kept on this phone, or null when none was ever kept. Throws when one is kept but
+   * cannot be opened (missing key, damaged file): the app must then not make a new one, or every
+   * friend pairing would be lost for good.
+   */
+  @Synchronized fun load(ctx: Context): String? {
     val f = file(ctx)
     if (!f.exists()) return null
-    return try {
-      val parts = f.readText().split(":")
-      if (parts.size != 2) return null
-      val k = key(false) ?: return null
-      val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, k, GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP))) }
-      String(c.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
-    } catch (e: Exception) { null }
+    val parts = f.readText().split(":")
+    if (parts.size != 2) throw IllegalStateException("The friends identity file is damaged.")
+    val k = key(false) ?: throw IllegalStateException("The friends identity key is missing.")
+    val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, k, GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP))) }
+    return String(c.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
   }
 
-  /** Keeps the identity (replacing the one kept): null when saved, else the reason. */
-  fun save(ctx: Context, secret: String): String? {
+  /** Keeps the identity: null when saved, else the reason. One already kept is replaced only with `replace`. */
+  @Synchronized fun save(ctx: Context, secret: String, replace: Boolean): String? {
+    if (file(ctx).exists() && !replace) return "An identity is already kept on this phone."
     return try {
       val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key(true)) }
       val ct = c.doFinal(secret.toByteArray(Charsets.UTF_8))
       val blob = Base64.encodeToString(c.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP)
-      val tmp = File(ctx.filesDir, "$FILE.tmp")
+      val tmp = File(ctx.filesDir, "$FILE.${System.nanoTime()}.tmp")
       FileOutputStream(tmp).use { out -> out.write(blob.toByteArray(Charsets.UTF_8)); out.fd.sync() }
       if (!tmp.renameTo(file(ctx))) { tmp.delete(); return "The identity could not be saved." }
       null

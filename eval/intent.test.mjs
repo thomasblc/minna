@@ -61,7 +61,8 @@ test('anything more than one plain look-up goes to the model', () => {
     "What's the weather and text Sarah", 'Take me to Luca Rossi\'s place.', 'How do I walk to my mom\'s house?', 'Directions to Sarah\'s address.',
     "What's the weather where Sarah lives?", 'Text Paul that I am late.', 'Give me directions.', 'Move my 12:30 to 3pm', "What's today's date?",
     'what is the capital of Australia', 'Tell me a joke', 'Is Sarah free Friday night?', 'Read my messages', "What's the weather like for the morning run in the park near my office",
-    'Send 5 USDT to 0x1111111111111111111111111111111111111111', 'What is on the screen?', "What's this?", 'take me there', 'how far is it'
+    'Send 5 USDT to 0x1111111111111111111111111111111111111111', 'What is on the screen?', "What's this?", 'take me there', 'how far is it',
+    "What's the weather at home", "What's the weather at work tomorrow?", 'How long to get to work?', 'Take me home', 'Directions to my office', "What's the weather in my city?", 'Directions to school'
   ]) assert.equal(route(say), null, say)
 })
 

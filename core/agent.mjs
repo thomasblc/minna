@@ -579,7 +579,9 @@ const promptNow = (ctx, now) => (ctx.promptDay ? new Date(now.getFullYear(), now
 const promptPlace = (ctx) => (ctx.promptDay ? null : (ctx.promptPlace !== undefined ? ctx.promptPlace : ctx.place) || null)
 function cacheId (ctx, lang, now) {
   const names = ctx.tools || []
-  const text = systemPrompt({ now: promptNow({ ...ctx, cache: true }, now), dateOnly: !!ctx.promptDay, place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, compact: !!ctx.compactTools, tools: names.length ? names : null, lang }) + names.join(',')
+  const text = systemPrompt({ now: promptNow({ ...ctx, cache: true }, now), dateOnly: !!ctx.promptDay, place: promptPlace(ctx), me: ctx.me || null, friends: ctx.friends || null, compact: !!ctx.compactTools, tools: names.length ? names : null, lang }) + names.join(',') +
+    // The tool definitions too: a cache kept on disk must not outlive a changed tool description.
+    JSON.stringify(names.length ? defsFor(names, !!ctx.compactTools) : [])
   let h = 2166136261
   for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0 }
   return `${lang}-${h.toString(36)}`

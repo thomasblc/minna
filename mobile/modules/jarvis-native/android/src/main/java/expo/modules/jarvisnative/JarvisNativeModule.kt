@@ -271,7 +271,7 @@ class JarvisNativeModule : Module() {
     Function("vaultDrop") { JarvisVault.drop(context); true }
     // The P2P identity, encrypted with an Android Keystore key (JarvisKeys).
     AsyncFunction("p2pIdentityLoad") { JarvisKeys.load(context) }
-    AsyncFunction("p2pIdentitySave") { secret: String -> JarvisKeys.save(context, secret) }
+    AsyncFunction("p2pIdentitySave") { secret: String, replace: Boolean -> JarvisKeys.save(context, secret, replace) }
     // While the recovery phrase is on screen: no screenshot, no screen recording, blank in Recents.
     Function("secureScreen") { on: Boolean ->
       appContext.currentActivity?.let { a -> a.runOnUiThread { if (on) a.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) else a.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) } }

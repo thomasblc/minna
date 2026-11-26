@@ -17,6 +17,9 @@ const TIME = `(?:right now|now|rn|today|tonight|this ${PART}|this weekend|(?:tom
 const TIME_RE = new RegExp(`(?:^| )(${TIME})(?= |$)`)
 // Words that are never a name or a place.
 const NOT_NAME = new Set(['the', 'a', 'an', 'this', 'that', 'it', 'its', 'him', 'her', 'his', 'them', 'their', 'your', 'you', 'me', 'my', 'our', 'today', 'tomorrow', 'tonight', 'yesterday', 'there', 'here', 'someone', 'somebody', 'anyone', 'everyone', 'who', 'what', 'weather', 'time', 'date', 'day', ...WEEKDAYS])
+// Words for places in the user's own life, which a geocoder reads as a town ("home" became Homyel,
+// Belarus; "work" Workum, Netherlands): the model asks or uses the position instead.
+const OWN_PLACE = /\b(home|work|office|school|uni|university|gym|my|our|the city|the town|downtown|around|nearby|outside)\b/
 // A name of one to three words; an apostrophe inside a word (O'Brien), never the possessive one.
 const W = "[a-z][a-z.-]*(?:'(?!s\\b)[a-z]+)?"
 const NAME = `(?<name>(?:my )?${W}(?: ${W}){0,2})`
@@ -53,7 +56,7 @@ function asSaid (raw, low) {
 }
 const okName = (n) => !!n && !n.split(' ').some((w) => NOT_NAME.has(w.replace(/^my$/, ''))) && !/\b(and|then|also|or)\b/.test(n)
 // A place reached through a person ("Sarah's house", "my mom's") needs that contact first: the model does it.
-const okPlace = (p) => !!p && p.length >= 2 && p.length <= 60 && !/'s\b|\b(and|then|also|from|him|her|them|there|it|my place|home)\b/.test(p)
+const okPlace = (p) => !!p && p.length >= 2 && p.length <= 60 && !/'s\b|\b(and|then|also|from|him|her|them|there|it|my|our|home|work|office|school|uni|university|gym)\b/.test(p)
 
 const WEATHER = [
   // what's the weather (like) (in Rome) / the forecast for Paris / weather in London
@@ -118,7 +121,7 @@ export function directCalls (text, { tools = [], now = new Date() } = {}) {
       const m = re.exec(bare)
       if (!m) continue
       const city = (m.groups?.city || '').trim()
-      if (city && (NOT_NAME.has(city) || TIME_RE.test(city) || /\b(the morning|the afternoon|the evening)\b/.test(city))) return null
+      if (city && (NOT_NAME.has(city) || OWN_PLACE.test(city) || TIME_RE.test(city) || /\b(the morning|the afternoon|the evening)\b/.test(city))) return null
       const date = dayOf(when, now)
       return [{ name: 'get_weather', args: { city: city ? asSaid(raw, city) : '', ...(date ? { date } : {}) } }]
     }
