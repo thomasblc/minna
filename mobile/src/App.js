@@ -1028,7 +1028,7 @@ export default function App () {
     try {
       await startBare()
       const r = await bare.walletCreate()
-      const k = await vaultStore(r.seed, 'Create your Jarvis wallet', 'Your fingerprint, face or screen lock will open it for each payment')
+      const k = await vaultStore(r.seed, 'Create your Jarvis wallet', `Your ${UNLOCK} will open it for each payment`)
       if (!k?.ok) { setWallet((w) => ({ ...w, busy: false, error: k?.error === 'cancelled' ? 'Cancelled: no wallet was made.' : k?.error })); return }
       setState('wallet.address', r.address)
       log('WALLET created (Sepolia test network)')
@@ -1051,7 +1051,7 @@ export default function App () {
     try {
       await startBare()
       const r = await bare.walletAddress(words)
-      const k = await vaultStore(words, 'Restore your Jarvis wallet', 'Your fingerprint, face or screen lock will open it for each payment')
+      const k = await vaultStore(words, 'Restore your Jarvis wallet', `Your ${UNLOCK} will open it for each payment`)
       if (!k?.ok) { setWallet((w) => ({ ...w, busy: false, error: k?.error === 'cancelled' ? 'Cancelled.' : k?.error })); return }
       setState('wallet.address', r.address); log('WALLET restored')
       setWallet({ address: r.address, busy: false, error: null, confirmDrop: false, phrase: null, restore: null })
@@ -1626,7 +1626,7 @@ export default function App () {
               </Pressable>
             ))}
           </View>
-          {tab === 'wallet' && Platform.OS === 'android'
+          {tab === 'wallet'
             ? (
               <View style={{ gap: 16 }}>
                 {wallet.address
@@ -1655,7 +1655,7 @@ export default function App () {
                 <View style={s.row}>
                   <View style={{ flex: 1 }}>
                     <Text style={s.rowTitle}>{wallet.address ? 'Keys' : 'No wallet yet'}</Text>
-                    <Text style={s.muted}>{wallet.address ? 'Backup and removal' : 'USD₮ on the test network. Payments open with your fingerprint.'}</Text>
+                    <Text style={s.muted}>{wallet.address ? 'Backup and removal' : 'USD₮ on the test network'}</Text>
                     {wallet.error ? <Text style={s.err}>{wallet.error}</Text> : null}
                   </View>
                   {wallet.address || vaultStatus().exists
@@ -1737,7 +1737,7 @@ export default function App () {
                   ))}
                 </View>
                 <View style={[s.row, { marginTop: scale[200] }]}>
-                  <Text style={s.rowTitle}>Chat</Text>
+                  <Text style={[s.rowTitle, { flex: 1 }]}>Chat</Text>
                   <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={clearChat}><Text style={[s.btnSmallText, { color: C.bad }]}>Clear chat</Text></Pressable>
                 </View>
               </View>
@@ -1766,7 +1766,7 @@ export default function App () {
                 <View style={s.row}>
                   <Text style={s.rowTitle}>P2P</Text>
                   <Text style={[s.state, p2pOn && !friendsOff && s.stateOn]}>{friendsOff === 'locked' ? 'Waiting for unlock' : friendsOff ? 'Off' : p2pOn ? 'On' : friendList.length ? 'Starting' : 'Off'}</Text>
-                {friendsOff !== 'unsaved'
+                {friendsOff && friendsOff !== 'unsaved'
                   ? <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => friendsBox.retry().then(() => { showFriendsOff(); refreshFriends() }).catch((e) => { log(`FRIENDS retry failed ${e?.message || e}`); showFriendsOff() })}><Text style={s.btnSmallText}>Try again</Text></Pressable>
                   : null}
                 {friendsOff === 'damaged'
@@ -1787,7 +1787,7 @@ export default function App () {
                   const where = f.online ? (f.near ? 'Nearby' : 'Online') : f.met === false ? 'Not met' : 'Offline'
                   return (
                     <View key={f.publicKey || f.name} style={s.row}>
-                      <Text style={s.rowTitle} numberOfLines={1}>{f.name}</Text>
+                      <Text style={[s.rowTitle, { flex: 1 }]} numberOfLines={1}>{f.name}</Text>
                       <View style={[s.dot, { backgroundColor: where === 'Nearby' ? C.k.Text.success : where === 'Online' ? C.acc : C.k.Text.disabled }]} />
                       <Text style={[s.state, { flex: 0 }]}>{where}</Text>
                       <Pressable
@@ -1844,10 +1844,11 @@ export default function App () {
   )
 }
 
-// Settings: one job per tab. The wallet is on Android only.
-const SETTINGS_TABS = Platform.OS === 'android'
-  ? [['setup', 'Setup'], ['models', 'Models'], ['friends', 'Friends'], ['wallet', 'Wallet']]
-  : [['setup', 'Setup'], ['models', 'Models'], ['friends', 'Friends']]
+// Settings: one job per tab, the same four on both phones.
+const SETTINGS_TABS = [['setup', 'Setup'], ['models', 'Models'], ['friends', 'Friends'], ['wallet', 'Wallet']]
+// What opens the wallet's key on this phone (the vault asks for it on every read).
+const UNLOCK = Platform.OS === 'ios' ? 'Face ID or passcode' : 'fingerprint or screen lock'
+const UNLOCK_SHORT = Platform.OS === 'ios' ? 'Face ID' : 'fingerprint'
 /** Free storage on the phone in GB, or null when it cannot be read. */
 function diskFreeGB () { try { const b = Paths.availableDiskSpace; return typeof b === 'number' && b > 0 ? b / 1e9 : null } catch { return null } }
 /** A model's state in one or two words (Settings > Models). */
@@ -1935,9 +1936,9 @@ function SendCard ({ a, done, onConfirm }) {
         <Text style={s.eBody} selectable>To {a.to}</Text>
         {a.warn ? <Text style={[s.muted, { color: C.bad }]}>{a.warn}</Text> : null}
         {a.first ? <Text style={s.muted}>This first payment also turns on fees in USD₮ for this address (EIP-7702).</Text> : null}
-        <Text style={s.muted}>Network fee at most {a.fee}, paid in USD₮. Your fingerprint, face or screen lock confirms.</Text>
+        <Text style={s.muted}>Network fee at most {a.fee}, paid in USD₮. Your {UNLOCK} confirms.</Text>
         {done
-          ? <Text style={[s.muted, done === 'sent' && { color: C.acc }, done === 'failed' && { color: C.bad }]}>{{ sending: 'Waiting for your fingerprint', sent: 'Sent', failed: 'Not sent', cancelled: 'Cancelled', unknown: 'No answer yet: check before sending again' }[done] || done}</Text>
+          ? <Text style={[s.muted, done === 'sent' && { color: C.acc }, done === 'failed' && { color: C.bad }]}>{{ sending: `Waiting for your ${UNLOCK_SHORT}`, sent: 'Sent', failed: 'Not sent', cancelled: 'Cancelled', unknown: 'No answer yet: check before sending again' }[done] || done}</Text>
           : (
             <View style={s.confirm}>
               <Pressable accessibilityRole="button" style={({ pressed }) => [s.cNo, pressed && s.btnSmallOn]} onPress={() => onConfirm(a, false)}><Text style={s.btnGhostText}>Cancel</Text></Pressable>

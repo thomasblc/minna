@@ -723,7 +723,7 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       const feeText = feeUsdt(maxFee)
       const warn = maxFee > 10n ** 6n ? `The network fee is high right now: up to ${feeText} USD₮.` : null
       const amountText = unitText(units, USDT.decimals)
-      const summary = `Send ${amountText} test USD₮ to ${addr.slice(0, 10)}…${addr.slice(-8)}? Network fee at most ${feeText} USD₮, paid in USD₮.${warn ? ' High right now.' : ''}${first ? ' This first payment also turns on fees in USD₮ for this address.' : ''} You confirm with your fingerprint.`
+      const summary = `Send ${amountText} test USD₮ to ${addr.slice(0, 10)}…${addr.slice(-8)}? Network fee at most ${feeText} USD₮, paid in USD₮.${warn ? ' High right now.' : ''}${first ? ' This first payment also turns on fees in USD₮ for this address.' : ''} You confirm with your ${Platform.OS === 'ios' ? 'Face ID' : 'fingerprint'}.`
       return {
         text: `Waiting for the user to confirm: ${amountText} test USD₮.`,
         action: { tool: 'send_crypto', app: 'wallet', kind: 'send', token: 'usdt', asset: 'USD₮', to: addr, handle: addr, units: String(units), amount: amountText, maxFee: String(maxFee), fee: `${feeText} USD₮`, warn, first, net: 'Sepolia test network', summary }
