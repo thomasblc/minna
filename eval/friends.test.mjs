@@ -449,8 +449,10 @@ test('a friend connection silent for 15 s is closed; a friend away is dialed eve
   j.clock.tick(30e3); assert.equal(dials(), before + 1)
   j.clock.tick(30e3); assert.equal(dials(), before + 2)
   assert.ok(sw.refreshed.includes(topic))
-  // After 10 minutes away, our ticks stop (Hyperswarm keeps its own slow retries).
-  for (let i = 0; i < 20; i++) j.clock.tick(30e3)
+  // Still dialed at 9.5 minutes; after 10 minutes away, our ticks stop (Hyperswarm keeps its own slow retries).
+  for (let i = 0; i < 16; i++) j.clock.tick(30e3)
+  let n = dials(); j.clock.tick(30e3); assert.equal(dials(), n + 1) // 9.5 min
+  j.clock.tick(30e3) // 10 min: the window ends
   const after = dials()
   j.clock.tick(30e3); j.clock.tick(30e3)
   assert.equal(dials(), after)
@@ -462,4 +464,51 @@ test('a friend connection silent for 15 s is closed; a friend away is dialed eve
   j.f.destroy()
   j.clock.tick(30e3); j.clock.tick(30e3)
   assert.equal(dials(), after + 2)
+})
+
+test('a friend who connects and leaves again and again opens a 30 s window, for that friend only, at most once an hour', async () => {
+  const pk = crypto.randomBytes(32).toString('hex')
+  const away = crypto.randomBytes(32).toString('hex')
+  const j = jarvis('Me', [{ name: 'Alex', publicKey: pk, topic: crypto.randomBytes(32).toString('hex') }, { name: 'Sam', publicKey: away, topic: crypto.randomBytes(32).toString('hex') }])
+  const sw = j.swarm()
+  const dials = (k) => sw.dialed.filter((x) => x === k).length
+  const flap = () => connect(sw, pk, { type: 'hello', name: 'Alex', publicKey: pk }).destroy()
+  // Past the launch window: the first leave opens one for Alex, not for Sam.
+  for (let i = 0; i < 25; i++) j.clock.tick(30e3)
+  flap()
+  let a = dials(pk); const s = dials(away)
+  j.clock.tick(30e3); assert.equal(dials(pk), a + 1); assert.equal(dials(away), s)
+  for (let i = 0; i < 25; i++) j.clock.tick(30e3)
+  // Leaving again within the hour opens nothing.
+  flap()
+  a = dials(pk); j.clock.tick(30e3); j.clock.tick(30e3); assert.equal(dials(pk), a)
+  // An hour after the last window opened: a leave opens one again.
+  for (let i = 0; i < 100; i++) j.clock.tick(30e3)
+  flap()
+  a = dials(pk); j.clock.tick(30e3); assert.equal(dials(pk), a + 1)
+})
+
+test('wake: a connection that received nothing for 7 s (dead since the phone slept) is closed and dialed again', async () => {
+  const pk = crypto.randomBytes(32).toString('hex')
+  const j = jarvis('Me', [{ name: 'Alex', publicKey: pk, topic: crypto.randomBytes(32).toString('hex') }])
+  const sw = j.swarm()
+  const live = connect(sw, pk, { type: 'hello', name: 'Alex', publicKey: pk }); live.rawBytesRead = 100
+  assert.equal(j.f.wake(), 0)
+  live.rawBytesRead = 140 // a keepalive came in: alive
+  j.clock.tick(7000)
+  assert.equal(j.f.list()[0].online, true)
+  const before = sw.dialed.length
+  assert.equal(j.f.wake(), 0)
+  j.clock.tick(7000) // nothing came in
+  assert.equal(live.destroyed, true)
+  assert.equal(j.f.list()[0].online, false)
+  assert.equal(sw.dialed.length, before + 1)
+})
+
+test('an invite code whose secret or key is not 32-byte hex is refused', async () => {
+  const j = jarvis('Me')
+  const code = (o) => `jarvis1:${Buffer.from(JSON.stringify(o)).toString('base64url')}`
+  const k = crypto.randomBytes(32).toString('hex')
+  for (const o of [{ s: 5, k }, { s: { a: 1 }, k }, { s: 'ab', k }, { s: k, k: 7 }, { s: k.toUpperCase(), k }]) await assert.rejects(j.f.accept(code(o)), /Not a Jarvis invite/)
+  assert.equal(j.f.list().length, 0)
 })

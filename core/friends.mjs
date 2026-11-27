@@ -156,11 +156,19 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   const FRIEND_BUF = 64e3
   const SILENT_MS = 15000
   // A friend away: dialed again every RETRY_MS (Hyperswarm itself waits 10 minutes after four failed
-  // tries), for RETRY_FOR after launch, a friend leaving, wake() or a new friend; then Hyperswarm's own
+  // tries), for RETRY_FOR after launch, wake() or a new friend (every friend away), or after that
+  // friend's own connection closed (that friend only, at most once an hour); then Hyperswarm's own
   // retries only, so a friend away for days costs no network every 30 s in the background.
   const RETRY_MS = 30e3
   const RETRY_FOR = 10 * 60e3
-  let retryUntil = 0
+  const CLOSE_REARM_MS = 60 * 60e3
+  // wake(): a connection that has received nothing PROBE_MS later is dead (the other side sends a
+  // keepalive after 5 s idle). The 15 s timer runs on a clock that stops while the phone sleeps, so a
+  // connection from before the lock would otherwise look alive for up to 15 s after unlock.
+  const PROBE_MS = 7000
+  let allUntil = 0
+  const friendUntil = new Map() // publicKeyHex -> end of the window its connection closing opened
+  const closeArmedAt = new Map() // publicKeyHex -> when that window was opened
   let retryTimer = null
   let stopped = false
   // Open connections from keys that were strangers when they connected; counted on the fly (a key that
@@ -255,7 +263,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     // A stranger (let in only because an invite is open) proves it in its hello or is cut. Nothing is
     // kept about it, and the log says nothing about who it was.
     const deadline = stranger ? later(() => { if (!known(pk)) { logClosed(); kill() } }, HELLO_MS) : null
-    conn.on('close', () => { dead = true; settle(); cancel(deadline); if (peers.get(pk)?.conn === conn) { peers.delete(pk); keepTrying() } })
+    conn.on('close', () => { dead = true; settle(); cancel(deadline); if (peers.get(pk)?.conn === conn) { peers.delete(pk); keepTrying(pk) } })
     if (known(pk)) { peers.set(pk, { conn, send, near }); onLog({ kind: 'p2p', what: `Connected to ${friendName(pk)}'s Jarvis` }) }
     // A newcomer on an invite topic introduces itself with the proof.
     // iproofs: this Jarvis proves it holds the secrets of its own open invites, so a friend who
@@ -379,23 +387,33 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     await swarm.flush().catch(() => {})
   }
   // Friends not connected: their topics are looked up again and their keys dialed again.
-  const redialAway = () => {
-    const away = friends.filter((f) => !peers.has(f.publicKey) && !blocked.has(f.publicKey))
+  const redialAway = (only = /** @type {(pk: string) => boolean} */ (() => true)) => {
+    const away = friends.filter((f) => !peers.has(f.publicKey) && !blocked.has(f.publicKey) && only(f.publicKey))
     for (const f of away) {
-      for (const t of f.topics || [f.topic]) { try { swarm.status?.(Buffer.from(t, 'hex'))?.refresh?.({ client: true, server: true }) } catch {} }
+      // refresh() is async: it rejects when the topic is being left (an unhandled rejection in the worker).
+      for (const t of f.topics || [f.topic]) { try { Promise.resolve(swarm.status?.(Buffer.from(t, 'hex'))?.refresh?.({ client: true, server: true })).catch(() => {}) } catch {} }
       dial(f.publicKey)
     }
     return away.length
   }
+  const inWindow = (pk) => now() < Math.max(allUntil, friendUntil.get(pk) || 0)
   const tick = () => {
     retryTimer = null
-    if (stopped || now() >= retryUntil) return
-    redialAway()
+    if (stopped) return
+    for (const [pk, t] of friendUntil) if (now() >= t) friendUntil.delete(pk)
+    if (now() >= allUntil && !friendUntil.size) return
+    redialAway(inWindow)
     retryTimer = later(tick, RETRY_MS); retryTimer?.unref?.()
   }
-  function keepTrying () {
+  // closed: that friend's connection closed. Its window opens at most once an hour: a friend who
+  // connects and leaves again and again (on purpose, or a flaky network) cannot keep the 30 s loop
+  // going for ever. Launch, wake() (the user came back) and accept() open one for every friend.
+  function keepTrying (closed = null) {
     if (stopped) return
-    retryUntil = now() + RETRY_FOR
+    if (closed) {
+      if (now() - (closeArmedAt.get(closed) ?? -Infinity) < CLOSE_REARM_MS) return
+      closeArmedAt.set(closed, now()); friendUntil.set(closed, now() + RETRY_FOR)
+    } else allUntil = Math.max(allUntil, now() + RETRY_FOR)
     if (!retryTimer) { retryTimer = later(tick, RETRY_MS); retryTimer?.unref?.() }
   }
   joinAll()
@@ -430,6 +448,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       if (!f) return false
       friends = friends.filter((x) => x.publicKey !== publicKey); save()
       blocked.add(publicKey)
+      friendUntil.delete(publicKey); closeArmedAt.delete(publicKey)
       for (const [id, r] of contactRequests) if (r.pk === publicKey) { cancel(r.timer); contactRequests.delete(id) }
       // Every open invite closes too: one made before (maybe for this friend) must not let them back.
       for (const s of [...invites.keys()]) closeInvite(s)
@@ -464,6 +483,9 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       const m = /^jarvis1:([\w-]+)$/.exec(String(code).trim())
       if (!m) throw new Error('Not a Jarvis invite')
       const { s, k, n } = JSON.parse(Buffer.from(m[1], 'base64url').toString())
+      // The secret and the key are 32-byte hex: anything else (a number, an object) would throw later
+      // inside every new connection's handler.
+      if (typeof s !== 'string' || typeof k !== 'string' || !/^[0-9a-f]{64}$/.test(s) || !/^[0-9a-f]{64}$/.test(k)) throw new Error('Not a Jarvis invite')
       // A code naming a friend already known changes nothing saved: its topic is joined for this
       // session only, so a crafted code (a friend's key with someone else's secret) cannot move or cut
       // that friendship. The friend gets the proof now if already connected (hello goes out only when
@@ -513,6 +535,12 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
      */
     wake () {
       keepTrying()
+      for (const [pk, p] of peers) {
+        const read = p.conn?.rawBytesRead
+        if (typeof read !== 'number') continue
+        const t = later(() => { if (peers.get(pk)?.conn === p.conn && p.conn.rawBytesRead === read) { try { p.conn.destroy?.() } catch {} dial(pk) } }, PROBE_MS)
+        t?.unref?.()
+      }
       return redialAway()
     },
     destroy: () => { stopped = true; cancel(retryTimer); retryTimer = null; for (const s of [...invites.keys()]) closeInvite(s); for (const id of [...contactRequests.keys()]) answerContact(id, null); return swarm.destroy() }
