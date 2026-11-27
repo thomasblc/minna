@@ -1,0 +1,42 @@
+[
+  {"say": "any new texts", "lang": "en", "expect": {"tool": "read_messages"}, "note": "texts read, short"},
+  {"say": "Did Paul text me back?", "lang": "en", "expect": {"tool": "read_messages"}, "note": "texts read, from a person"},
+  {"say": "What did my sister write?", "lang": "en", "expect": {"tool": "read_messages"}, "note": "texts read, relation"},
+  {"say": "who messaged me this morning", "lang": "en", "expect": {"tool": "read_messages"}, "note": "texts read, time"},
+  {"say": "Read me my last text.", "lang": "en", "expect": {"tool": "read_messages"}, "note": "texts read, latest"},
+  {"say": "Has Alex sent me anything on WhatsApp?", "lang": "en", "expect": {"tool": "read_messages"}, "note": "texts read, WhatsApp"},
+  {"say": "Did Sarah reply to my email?", "lang": "en", "expect": {"tool": "read_emails"}, "note": "near miss: email, not texts"},
+  {"say": "Forward Sarah's last message to Paul.", "lang": "en", "expect": {"seq": ["read_messages", "send_message"]}, "note": "near miss: read then send, model"},
+
+  {"say": "Text Alex: on my way", "lang": "en", "expect": {"tool": "send_message"}, "note": "send, colon"},
+  {"say": "send Paul a message saying the door code changed", "lang": "en", "expect": {"tool": "send_message"}, "note": "send, saying"},
+  {"say": "WhatsApp Sarah that dinner is at 8", "lang": "en", "expect": {"tool": "send_message"}, "note": "send, WhatsApp verb"},
+  {"say": "Tell Luca I'm running 5 minutes late.", "lang": "en", "expect": {"tool": "send_message"}, "note": "send, tell"},
+  {"say": "let mom know I got home", "lang": "en", "expect": {"tool": "send_message"}, "note": "send, let know"},
+  {"say": "Tell Paul he forgot his keys at my place.", "lang": "en", "expect": {"tool": "send_message"}, "note": "send with he/his: the words must change (you, your), model"},
+  {"say": "Text Sarah", "lang": "en", "expect": {"ask": true}, "note": "near miss: no message, ask what to say"},
+  {"say": "What should I text Alex to say sorry?", "lang": "en", "expect": {"none": true}, "note": "near miss: advice, nothing sent"},
+  {"say": "Don't text Paul yet.", "lang": "en", "expect": {"none": true}, "note": "near miss: negation"},
+  {"say": "Tell me a joke", "lang": "en", "expect": {"none": true}, "note": "near miss: tell me is not a send"},
+
+  {"say": "search the web for vegan restaurants in Lugano", "lang": "en", "expect": {"tool": "web_search"}, "note": "search, explicit"},
+  {"say": "Look up the opening hours of the Migros in Paradiso.", "lang": "en", "expect": {"tool": "web_search"}, "note": "search, look up"},
+  {"say": "google the Tether stock price", "lang": "en", "expect": {"tool": "web_search"}, "note": "search, google verb"},
+  {"say": "Who won the Formula 1 race last Sunday?", "lang": "en", "expect": {"tool": "web_search"}, "note": "search, who won"},
+  {"say": "What time does the post office close today?", "lang": "en", "expect": {"tool": "web_search"}, "note": "search, opening hours"},
+  {"say": "Look up Sarah's phone number.", "lang": "en", "expect": {"tool": "find_contact"}, "note": "near miss: look up a contact"},
+  {"say": "Search my emails for the hotel booking.", "lang": "en", "expect": {"tool": "read_emails"}, "note": "near miss: search mail"},
+  {"say": "Who is free tomorrow afternoon, Alex or Paul?", "lang": "en", "expect": {"none": true}, "note": "near miss: who is, about friends, model"},
+
+  {"say": "what's on my screen right now", "lang": "en", "expect": {"tool": "look_at_screen"}, "note": "screen, plain"},
+  {"say": "Read this page to me.", "lang": "en", "expect": {"tool": "look_at_screen"}, "note": "screen, read"},
+  {"say": "Summarize the article I'm reading.", "lang": "en", "expect": {"tool": "look_at_screen"}, "note": "screen, summary"},
+  {"say": "Take a screenshot.", "lang": "en", "expect": {"none": true}, "note": "near miss: no screenshot tool"},
+
+  {"say": "summarize my last 3 emails", "lang": "en", "expect": {"tool": "read_emails"}, "note": "mail summary, count"},
+  {"say": "Read me the email from Paul.", "lang": "en", "expect": {"tool": "read_emails"}, "note": "mail read out, from"},
+  {"say": "What's in my latest email?", "lang": "en", "expect": {"tool": "read_emails"}, "note": "mail read out, latest"},
+  {"say": "Give me a quick summary of today's emails.", "lang": "en", "expect": {"tool": "read_emails"}, "note": "mail summary, today"},
+  {"say": "Summarize the email from Paul and tell him yes.", "lang": "en", "expect": {"seq": ["read_emails", "send_email"]}, "note": "near miss: read then reply, model"},
+  {"say": "Summarize my day.", "lang": "en", "expect": {"tool": "read_calendar"}, "note": "near miss: summary of the calendar, not mail"}
+]
