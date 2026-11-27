@@ -554,7 +554,14 @@ test('after suspend, peers Hyperswarm dropped from its queue are no longer marke
   const sw = j.swarm()
   const stale = { queued: true, waiting: true }
   sw.peers = new Map([['x', stale]])
-  sw.suspend = async () => {}
+  // A suspend that failed (the queue was not replaced): the marks stay, the peers are still queued.
+  sw._queue = {}
+  sw.suspend = async () => { throw new Error('bind failed') }
+  await j.f.suspend()
+  assert.deepEqual(stale, { queued: true, waiting: true })
+  await j.f.resume()
+  // A real suspend replaces the queue: the dropped peers' marks are cleared.
+  sw.suspend = async () => { sw._queue = {} }
   await j.f.suspend()
   assert.deepEqual(stale, { queued: false, waiting: false })
   await j.f.resume()

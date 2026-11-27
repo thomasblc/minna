@@ -565,11 +565,13 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       const t0 = now()
       suspended = true
       cancel(retryTimer); retryTimer = null
+      const queue = swarm._queue
       try { await swarm.suspend?.() } catch {}
       // Hyperswarm's suspend() starts a new, empty dial queue but leaves the dropped peers marked
-      // queued (and waiting): joinPeer then skipped them for the rest of the session. Nothing is
-      // queued now, so every such mark is stale.
-      for (const p of swarm.peers?.values?.() || []) { p.queued = false; p.waiting = false }
+      // queued (and waiting): joinPeer then skipped them for the rest of the session. Only when the
+      // queue really was replaced (a suspend that failed or returned early left the peers in it, and a
+      // second entry for one of them broke the queue for the session).
+      if (queue && swarm._queue !== queue) for (const p of swarm.peers?.values?.() || []) { p.queued = false; p.waiting = false }
       return { ms: now() - t0 }
     }),
     /** Back on screen: the socket is bound again, topics announced, friends dialed now and every 30 s. */
