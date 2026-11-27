@@ -317,6 +317,7 @@ async function runTurnInner ({ sdk, modelId, toolbox, text, history = [], ctx, e
   // friend has); the tool asks Alex's phone for the address.
   // Rule families turned off without a build (setState('route.off') or --route-off=<ids>).
   const off = ctx.routeOff || []
+  let routeLogged = false // one ROUTE line per turn
   const payOn = (ALL || []).includes('send_crypto') && !off.includes('pay')
   const payFriend = payOn && !PAY.test(String(text || '').trim()) ? PAY_FRIEND.exec(String(text || '').trim()) : null
   const friendNamed = payFriend && (ctx.friends || []).some((n) => { const q = payFriend.groups.to.toLowerCase(); const x = String(n).toLowerCase(); return x === q || ((ctx.friends || []).filter((m) => String(m).toLowerCase().split(' ')[0] === q).length === 1 && x.split(' ')[0] === q) })
@@ -351,7 +352,7 @@ async function runTurnInner ({ sdk, modelId, toolbox, text, history = [], ctx, e
     const t = performance.now()
     const r = await toolbox.run(c.name, c.args, ctx)
     ctx.trace?.(`direct ${c.name}: ${r.action ? 'card shown' : 'handed to the model'}`)
-    ctx.onRoute?.(`${routeOf(entry)}${r.action && !r.error ? '' : ' handed to the model'}`)
+    ctx.onRoute?.(`${routeOf(entry)}${r.action && !r.error ? '' : ' handed to the model'}`); routeLogged = true
     if (r.action && !r.error) {
       const ms = Math.round(performance.now() - t)
       emit({ t: 'tool', name: c.name, args: c.args, tier: 'act', text: r.text, error: false, ms })
@@ -386,7 +387,7 @@ async function runTurnInner ({ sdk, modelId, toolbox, text, history = [], ctx, e
       // Several contacts match the name: our code asks which one, as the model path does (a model step
       // here only reached the same question 30 s later).
       const pick = !ok && direct.length === 1 && ran.length === 1 && !ran[0].r.error && ran[0].r.options?.length > 1 && !ORDERS.test(ran[0].r.text || '') ? ran[0].r.options : null
-      ctx.onRoute?.(`${routeOf(direct)}${ok || pick ? '' : ' handed to the model'}`)
+      ctx.onRoute?.(`${routeOf(direct)}${ok || pick ? '' : ' handed to the model'}`); routeLogged = true
       if (pick) {
         ctx.trace?.(`direct ${direct[0].name}: several contacts, asked by code`)
         const { c, r, ms } = ran[0]
@@ -413,7 +414,7 @@ async function runTurnInner ({ sdk, modelId, toolbox, text, history = [], ctx, e
   // our code runs the tool, then one model step writes the answer. No tool it asks for is run then.
   const preset = ctx.directIntents && lang === 'en' && !direct ? readCalls(text, { tools: ALL || [], off }) : null
   if (preset) ctx.onRoute?.(routeOf(preset))
-  else if (lang === 'en') ctx.onRoute?.('none')
+  else if (lang === 'en' && !routeLogged) ctx.onRoute?.('none')
   // Who a message goes to must come from the user: named now, named earlier in the conversation, or
   // found by a contact search for a name the user said. A small model otherwise fills an empty "to"
   // with a name from its examples ("send my location" went to "Mom", then to three Sarahs).
@@ -445,7 +446,8 @@ async function runTurnInner ({ sdk, modelId, toolbox, text, history = [], ctx, e
       // unless the answer must be checked first (web facts, content giving orders).
       if (ctx.answer && toolTexts.length && !(ambiguous && !ambiguous.some((n) => said.includes(n.toLowerCase())))) {
         if (ctx.stopped?.()) return { reply: '', stopped: true, calls, toolsShown: names, ms: performance.now() - t0, steps: step + 1, tokens }
-        const live = onDelta && !orders && !sources
+        // A tool our code ran (web, screen, mail summary): nothing is said before it is cleaned.
+        const live = onDelta && !orders && !sources && !preset
         const a = await answerFromResults(ctx.answer, { text, history, found: toolTexts, now, lang, onRequest: ctx.onRequest, onDelta: live ? (d) => { if (ctx.stopped?.()) return; streamed = true; onDelta(d) } : null }).catch(() => '')
         if (a) reply = a
       }
@@ -483,6 +485,7 @@ async function runTurnInner ({ sdk, modelId, toolbox, text, history = [], ctx, e
 
   let streamed = false
   let nudged = false
+  let retold = false // the answer step after a tool our code ran asked for a tool: asked once for words
   for (let step = 0; step < MAX_STEPS; step++) {
     if (ctx.stopped?.()) return { reply: '', stopped: true, calls, toolsShown: names, ms: performance.now() - t0, steps: step, tokens }
     streamed = false // text spoken before a tool call ("let me check") is not the answer
@@ -553,10 +556,24 @@ async function runTurnInner ({ sdk, modelId, toolbox, text, history = [], ctx, e
       ctx.trace?.('nudge failed: not repeating unchecked facts')
       return { reply: lang === 'fr' ? "Je n'ai pas pu le vérifier. Tu peux reformuler ?" : "I couldn't check that. Can you say it another way?", calls, toolsShown: names, ms: performance.now() - t0, steps: step + 1, tokens, ungrounded: true }
     }
+    if (!toolCalls.length && preset && !spoken(final?.contentText) && (final?.toolCalls || []).length && !retold) {
+      retold = true
+      ctx.trace?.('answer step called a tool: asked for words')
+      messages.push({ role: 'assistant', content: String(final.raw?.fullText || '') })
+      messages.push({ role: 'user', content: 'Do not search again. Answer me now in words, from the result you already have.' })
+      continue
+    }
     if (!toolCalls.length && preset) {
       // Said in Jarvis's voice: no link, address or wallet address read from the content, a few sentences.
       const f = await finish(spoken(final?.contentText) || '', step)
-      if (!f.stopped && f.reply) f.reply = clip(speakable(f.reply, 2000), 600) || NO_ANSWER
+      if (!f.stopped && f.reply === NO_ANSWER && sources) f.reply = NOT_FOUND.en
+      if (!f.stopped && f.reply) {
+        // The refusal line our code adds stays whole, after the cleaned, clipped answer.
+        const line = lang === 'fr' ? REFUSE.fr : REFUSE.en
+        const refused = f.reply.endsWith(line)
+        const body = refused ? f.reply.slice(0, -line.length).trim() : f.reply
+        f.reply = [clip(speakable(body, 2000), 600), refused ? line : ''].filter(Boolean).join(' ') || NO_ANSWER
+      }
       return f
     }
     if (!toolCalls.length) return finish(spoken(final?.contentText) || (final?.toolErrors?.length ? 'Sorry, I got that wrong. Can you say it again?' : ''), step)
@@ -662,7 +679,7 @@ async function runTurnInner ({ sdk, modelId, toolbox, text, history = [], ctx, e
       // Only in the request's language (a code-written English answer is not said to a French request),
       // and never with text that gives orders (it would be read out with no check). The location is
       // the answer only to a "where am I": otherwise it is the first step of a route or a forecast.
-      if (r.done && (r.done[lang] || lang !== 'fr') && !(ORDERS.test(r.text || '') && untrusted) && !(c.name === 'read_emails' && (READS_OUT.test(text) || OBEY.test(text) || !(c.arguments?.sent || c.arguments?.to))) && (c.name !== 'get_location' || onlyWhereAmI()) && !(r.quick && CHANGE_WORDS.test(text))) doneSay.push(r.done[lang] || r.done.en)
+      if (r.done && (r.done[lang] || lang !== 'fr') && !(ORDERS.test(r.text || '') && untrusted) && !(c.name === 'read_emails' && (READS_OUT.test(text) || OBEY.test(text) || !(c.arguments?.sent || c.arguments?.to))) && c.name !== 'read_messages' && (c.name !== 'get_location' || onlyWhereAmI()) && !(r.quick && CHANGE_WORDS.test(text))) doneSay.push(r.done[lang] || r.done.en)
       // A small model drifts into the language of the tool result: remind it right where it reads.
       let content = r.text
       if (orders && ORDERS.test(r.text || '')) content += `\n${NOTE}`
@@ -680,7 +697,7 @@ async function runTurnInner ({ sdk, modelId, toolbox, text, history = [], ctx, e
     }
     // A plain look-up that worked, and nothing to do after it: the writer answers now. A second
     // BotPsy step would only write an answer the writer replaces (about half a second per request).
-    if (ctx.answer && stepCalls.length && stepCalls.every((x) => (TERMINAL.has(x.name) || (x.name === 'get_location' && onlyWhereAmI())) && !x.stop) && !ACT_WORDS.test(text) && !ambiguous) {
+    if (ctx.answer && !preset && stepCalls.length && stepCalls.every((x) => (TERMINAL.has(x.name) || (x.name === 'get_location' && onlyWhereAmI())) && !x.stop) && !ACT_WORDS.test(text) && !ambiguous) {
       // If the writer has nothing (it failed), BotPsy answers as before.
       streamed = false
       const f = await finish('', step)

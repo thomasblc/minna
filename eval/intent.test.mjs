@@ -199,3 +199,11 @@ test('every family has an id, at most 20, and each can be turned off', () => {
     assert.notEqual(offAll(s)?.[0]?.route, id, `${id} off`)
   }
 })
+
+test('near-misses found in review: names, directions, weather, pronouns, several people, "to" are not routed', () => {
+  for (const say of ['Text Alex, Paul and Sam: hi', 'Tell Alex to call me', 'look up Sarah', 'look up Sarah Chen', 'google Sarah', 'search for Paul', 'google maps to Lugano', 'look up directions to Lugano', 'google how to get to Lugano', 'look up the weather in Paris', 'Is it open now?', 'When does it close?', 'when do they close', 'is that place open now']) {
+    const r = routeAll(say)
+    assert.ok(!r || !['web_search', 'send_message'].includes(r[0].name), `${say} -> ${r && r[0].name}`)
+  }
+  assert.deepEqual(strip(I.sendCalls('Tell Alex on WhatsApp I am late', { tools: ['send_message'] })), [{ name: 'send_message', args: { contact: 'Alex', text: 'I am late', app: 'whatsapp' } }])
+})

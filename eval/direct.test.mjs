@@ -173,3 +173,17 @@ test('a plain text look-up is said by code; text-send ends on the card', async (
   const s = await runTurn({ sdk: noModel, modelId: 'x', toolbox, text: 'Text Alex: on my way', ctx: c })
   assert.equal(s.pending.text, 'on my way')
 })
+
+test('review fixes: a texts question the model answers keeps its answer; an answer step that only calls a tool is asked once for words', async () => {
+  const toolbox = { async run (name) { return name === 'read_messages' ? { text: 'Messages: Sarah: the party is at 9', done: { en: 'The latest: Sarah, today at 10:05: "ok".' }, quick: true } : { text: 'Results: Max Verstappen won the race.' } } }
+  let n = 0
+  const sdk = { completion: () => { n++; const first = n === 1; return { requestId: 'r', events: (async function * () {})(), final: Promise.resolve(first ? { toolCalls: [{ name: 'read_messages', arguments: { contact: 'Sarah' } }], contentText: '', raw: { fullText: '' }, stats: {} } : { toolCalls: [], contentText: 'Sarah said the party is at 9.', raw: { fullText: '' }, stats: {} }) } } }
+  const r = await runTurn({ sdk, modelId: 'x', toolbox, text: 'What did Sarah say about the party?', ctx: { ...ctx(), tools: [...TOOLS, 'read_messages'] } })
+  assert.equal(r.reply, 'Sarah said the party is at 9.')
+  // Web: the answer step first asks for a search again (no words), then answers.
+  n = 0
+  const sdk2 = { completion: () => { n++; return { requestId: 'r', events: (async function * () {})(), final: Promise.resolve(n === 1 ? { toolCalls: [{ name: 'web_search', arguments: { query: 'x' } }], contentText: '', raw: { fullText: '<tool_call>' }, stats: {} } : { toolCalls: [], contentText: 'Max Verstappen won the race.', raw: { fullText: '' }, stats: {} }) } } }
+  const w = await runTurn({ sdk: sdk2, modelId: 'x', toolbox, text: 'Who won the Formula 1 race last Sunday?', ctx: { ...ctx(), tools: [...TOOLS, 'web_search'] } })
+  assert.equal(w.reply, 'Max Verstappen won the race.')
+  assert.equal(n, 2)
+})

@@ -438,9 +438,9 @@ export function textsCalls (text, { tools = [], off = [] } = {}) {
 // negation, "tell me", a question, or words that speak of the person (he, she, him, her...): those
 // must be turned into "you", the writer's job.
 const SEND_RE = [
-  /^(?<verb>text|message|sms|whatsapp)\s+(?<name>[\p{L}][\p{L}.'-]*(?:\s+[\p{L}][\p{L}.'-]*){0,2}?)\s*(?::|,|\s+that|\s+saying)\s+(?<msg>.+)$/iu,
-  /^send\s+(?<name>[\p{L}][\p{L}.'-]*(?:\s+[\p{L}][\p{L}.'-]*){0,2}?)\s+an?\s+(?<verb>text|message|sms|whatsapp)(?:\s+message)?\s*(?::|,|\s+that|\s+saying)\s+(?<msg>.+)$/iu,
-  /^(?<verb>tell)\s+(?<name>[\p{L}][\p{L}.'-]*(?:\s+[\p{L}][\p{L}.'-]*){0,2}?)\s*(?::|,|\s+that)?\s+(?<msg>(?:i|i'm|i’m|we|we're|the|it's|its|my|our|dinner|lunch|see|thanks|thank|happy|good|running|on|call|meet|yes|no|ok|okay)\b.+)$/iu,
+  /^(?<verb>text|message|sms|whatsapp)\s+(?<name>[\p{L}][\p{L}.'-]*(?:\s+[\p{L}][\p{L}.'-]*){0,2}?)\s*(?::|\s+that|\s+saying)\s+(?<msg>.+)$/iu,
+  /^send\s+(?<name>[\p{L}][\p{L}.'-]*(?:\s+[\p{L}][\p{L}.'-]*){0,2}?)\s+an?\s+(?<verb>text|message|sms|whatsapp)(?:\s+message)?\s*(?::|\s+that|\s+saying)\s+(?<msg>.+)$/iu,
+  /^(?<verb>tell)\s+(?<name>[\p{L}][\p{L}.'-]*(?:\s+[\p{L}][\p{L}.'-]*){0,2}?)\s*(?::|\s+that)?\s+(?<msg>(?:i|i'm|i’m|we|we're|the|it's|its|my|our|dinner|lunch|see|thanks|thank|happy|good|running|call|meet|yes|no|ok|okay)\b.+)$/iu,
   /^let\s+(?<name>[\p{L}][\p{L}.'-]*(?:\s+[\p{L}][\p{L}.'-]*){0,2}?)\s+know\s+(?:that\s+)?(?<msg>.+)$/iu
 ]
 const ABOUT_THEM = /\b(he|she|him|her|his|hers|they|them|their|theirs|he's|she's|they're|himself|herself)\b/i
@@ -457,7 +457,7 @@ export function sendCalls (text, { tools = [], off = [] } = {}) {
     const viaWa = /\s+(?:on|via|over)\s+whatsapp$/i.test(m.groups.name)
     const name = m.groups.name.replace(/\s+(?:on|via|over)\s+whatsapp$/i, '').trim(); const msg = m.groups.msg.trim().replace(/[.]+$/, '')
     const low = name.toLowerCase()
-    if (!okName(low) || /^(me|us|you|him|her|them|everyone|someone)$/.test(low) || PRONOUN.test(low)) return null
+    if (!okName(low) || /^(me|us|you|him|her|them|everyone|someone)$/.test(low) || PRONOUN.test(low) || /\b(to|that|about|i|we|you|in|at|for|with|on)\b/.test(low.replace(/\s+(?:on|via|over)\s+whatsapp$/, ''))) return null
     if (!msg || msg.length < 2 || ABOUT_THEM.test(msg) || /\?$/.test(msg) || /\b(and then|then|also send|and send|and email)\b/i.test(msg)) return null
     const app = viaWa || /whatsapp/i.test(m.groups.verb) ? { app: 'whatsapp' } : {}
     return tag('text-send', [{ name: 'send_message', args: { contact: name, text: msg, ...app } }])
@@ -475,7 +475,7 @@ const SEARCH_RE = [
   /^(?<q>(?:what time|when) (?:does|do|is) .{2,60} (?:open|close|closing|opening)(?: today| tomorrow| tonight| on [a-z]+)?)$/,
   /^(?<q>(?:is|are) .{2,60} open (?:now|today|right now|tonight|tomorrow))$/
 ]
-const NOT_SEARCH = /\b(my|me|i|email|emails|mail|inbox|text|texts|message|messages|calendar|contact|contacts|screen|wallet|balance|photo)\b|'s (?:phone|number|address|email|birthday|mobile)\b/
+const NOT_SEARCH = /\b(my|me|i|email|emails|mail|inbox|text|texts|message|messages|calendar|contact|contacts|screen|wallet|balance|photo|it|they|them|there|that place|this place|maps?|directions?|route|how to get to|way to|weather|forecast|temperature)\b|'s (?:phone|number|address|email|birthday|mobile)\b/
 const SCREEN_RE = [
   /^what(?:'s| is| s|s) on (?:my|the|this) screen(?: right now| now)?$/,
   /^what am i looking at(?: right now| now)?$/,
@@ -511,6 +511,8 @@ export function readCalls (text, { tools = [], off = [] } = {}) {
       if (!m) continue
       const q = m.groups.q.trim().replace(/^for /, '')
       if (NOT_SEARCH.test(q) || /^(?:it|that|this|them|him|her|one|something|anything)$/.test(q) || q.length < 3) return null
+      // "look up Sarah", "google Paul Chen": a name or two words is a contact or too little for the web.
+      if (!/^(?:who won|what time|when|is|are) /.test(q) && q.split(' ').length < 3) return null
       return tag('web-search', [{ name: 'web_search', args: { query: asSaid(raw, q) }, answer: true }])
     }
   }
