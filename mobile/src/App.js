@@ -153,8 +153,8 @@ if (Platform.OS === 'ios') {
 // Android: two switches that only the system Settings can turn on (a deep link opens the right
 // screen). `manual`: never asked by a test run.
 if (Platform.OS === 'android') {
-  PERMS.messages = { label: 'Messages from other apps', manual: true, get: async () => ({ granted: notificationAccess() }), ask: async () => { openNotificationAccess(); return { granted: false } } }
-  PERMS.sender = { label: 'Send WhatsApp for me', manual: true, get: async () => ({ granted: senderReady() }), ask: async () => { openSenderSettings(); return { granted: false } } }
+  PERMS.messages = { label: 'Notifications', manual: true, get: async () => ({ granted: notificationAccess() }), ask: async () => { openNotificationAccess(); return { granted: false } } }
+  PERMS.sender = { label: 'Accessibility', manual: true, get: async () => ({ granted: senderReady() }), ask: async () => { openSenderSettings(); return { granted: false } } }
 }
 // Android, first launch: every access in one go, before the first question needs it. One tap per
 // system dialog and nothing else to find. Returns what was granted.
@@ -405,7 +405,8 @@ const crashed = recoverFromCrash()
 export default function App () {
   const [fontsReady] = useFonts(fontFiles)
   const system = useColorScheme()
-  const [look, setLookRaw] = useState(getState('ui.look', 'dark')) // 'dark' | 'light' | 'system'
+  // --look=dark|light (signed launch, for screenshots): this launch only, the saved choice stays.
+  const [look, setLookRaw] = useState(['dark', 'light', 'system'].includes(arg('look', '')) ? arg('look', '') : getState('ui.look', 'dark')) // 'dark' | 'light' | 'system'
   const setLook = (v) => { setLookRaw(v); setState('ui.look', v) }
   ;({ C, s } = THEMES[look === 'system' ? (system === 'light' ? 'light' : 'dark') : look])
   const [features, setFeatures] = useState(getStatus())
@@ -414,8 +415,16 @@ export default function App () {
   const [busy, setBusy] = useState(false)
   const [photo, setPhoto] = useState(null) // { uri, path } of the photo the next request is about
   const [listening, setListening] = useState(false)
-  const [settings, setSettingsRaw] = useState(args.includes('--settings'))
-  const setSettings = (v) => { setSettingsRaw(v); if (v && friendsBox.started) refreshFriends() }
+  const [settings, setSettingsRaw] = useState(args.includes('--settings') || !!arg('settings-tab', ''))
+  // Settings opens on Setup while something there is not connected, else on the tab used last.
+  const setSettings = (v) => {
+    if (v) {
+      const missing = !mailConf || Object.values(perms).some((x) => x !== 'on')
+      const last = getState('settings.tab', 'setup')
+      setTab(missing || !SETTINGS_TABS.some(([k]) => k === last) ? 'setup' : last)
+    }
+    setSettingsRaw(v); if (v && friendsBox.started) refreshFriends()
+  }
   const [mem, setMem] = useState(null)
   const [perms, setPerms] = useState({})
   const [apps, setApps] = useState({})
@@ -425,7 +434,8 @@ export default function App () {
   const [mailConf, setMailConf] = useState(mailBox.conf)
   const [wallet, setWallet] = useState({ address: getState('wallet.address'), busy: false, error: null, confirmDrop: false, phrase: null, restore: null })
   // Settings has two tabs on Android: the phone, and the wallet (what it holds).
-  const [tab, setTab] = useState('phone')
+  const [tab, setTab] = useState(() => { const t = arg('settings-tab', '') || getState('settings.tab', 'setup'); return SETTINGS_TABS.some(([k]) => k === t) ? t : 'setup' })
+  const pickTab = (k) => { setTab(k); setState('settings.tab', k) }
   const [holdings, setHoldings] = useState(null) // { usdt, eth, at } | { error } | null
   async function refreshHoldings () {
     const a = getState('wallet.address'); if (!a) { setHoldings(null); return }
@@ -1579,17 +1589,13 @@ export default function App () {
             <Text style={s.h2} accessibilityRole="header">Settings</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="Close settings" style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn]} onPress={() => setSettings(false)}><MaterialIcons name="close" size={20} color={C.text} /></Pressable>
           </View>
-          {Platform.OS === 'android'
-            ? (
-              <View style={s.tabs} accessibilityRole="tablist">
-                {[['phone', 'Phone'], ['wallet', 'Wallet']].map(([k, label]) => (
-                  <Pressable key={k} accessibilityRole="tab" accessibilityState={{ selected: tab === k }} style={[s.tab, tab === k && s.tabOn]} onPress={() => setTab(k)}>
-                    <Text style={[s.tabText, tab === k && s.tabTextOn]}>{label}</Text>
-                  </Pressable>
-                ))}
-              </View>
-              )
-            : null}
+          <View style={s.seg} accessibilityRole="tablist">
+            {SETTINGS_TABS.map(([k, label]) => (
+              <Pressable key={k} accessibilityRole="tab" accessibilityState={{ selected: tab === k }} style={[s.segBtn, tab === k && s.segOn]} onPress={() => pickTab(k)}>
+                <Text style={[s.segText, tab === k && s.segTextOn]}>{label}</Text>
+              </Pressable>
+            ))}
+          </View>
           {tab === 'wallet' && Platform.OS === 'android'
             ? (
               <View style={{ gap: 16 }}>
@@ -1650,35 +1656,17 @@ export default function App () {
             : null}
               </View>
               )
-            : (
+            : null}
+          {tab === 'setup'
+            ? (
               <View>
-          <Text style={[s.h3, { marginTop: 0 }]}>On this phone</Text>
-          {Object.entries(FEATURES).filter(([, f]) => !f.hidden).map(([name, f]) => (
-            <View key={name} style={s.row}>
-              <View style={{ flex: 1 }}>
-                <Text style={s.rowTitle}>{f.label}</Text>
-                <Text style={s.muted}>{f.detail}, {stateText(features[name])}</Text>
-              </View>
-              {f.required ? null : <Switch value={enabled(name)} onValueChange={(v) => setEnabled(name, v)} trackColor={{ true: C.k.Surface.highlighted, false: C.raised }} thumbColor={C.k.Surface.knob} ios_backgroundColor={C.raised} accessibilityLabel={f.label} />}
-            </View>
-          ))}
-          <Text style={s.h3}>Apps</Text>
-          <View style={s.row}>
-            <View style={{ flex: 1 }}>
-              <Text style={s.rowTitle}>WhatsApp</Text>
-              <Text style={s.muted}>{waLine}</Text>
-            </View>
-            {waAction ? <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={waAction.run}><Text style={s.btnSmallText}>{waAction.label}</Text></Pressable> : null}
-          </View>
-          <View style={s.row}>
-            <View style={{ flex: 1 }}>
-              <Text style={s.rowTitle}>Email</Text>
-              <Text style={s.muted}>{mailConf ? mailConf.address : 'Not connected'}</Text>
-            </View>
-            {mailConf
-              ? <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={async () => { await mailBox.disconnect(); setMailConf(null); ctx.current.tools = toolsNow(); ctx.current.me = null }}><Text style={s.btnSmallText}>Disconnect</Text></Pressable>
-              : !mailForm ? <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => setMailForm({ step: 'address', address: '', password: '' })}><Text style={s.btnSmallText}>Connect</Text></Pressable> : null}
-          </View>
+                <View style={s.row}>
+                  <Text style={s.rowTitle}>Email</Text>
+                  <Text style={[s.state, mailConf && s.stateOn]} numberOfLines={1}>{mailConf ? mailConf.address : 'Off'}</Text>
+                  {mailConf
+                    ? <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={async () => { await mailBox.disconnect(); setMailConf(null); ctx.current.tools = toolsNow(); ctx.current.me = null }}><Text style={s.btnSmallText}>Disconnect</Text></Pressable>
+                    : !mailForm ? <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => setMailForm({ step: 'address', address: '', password: '' })}><Text style={s.btnSmallText}>Connect</Text></Pressable> : null}
+                </View>
           {mailForm && !mailConf
             ? (
               <View style={{ gap: 8 }}>
@@ -1696,11 +1684,58 @@ export default function App () {
               </View>
               )
             : null}
-          <Text style={s.h3}>Friends</Text>
-          {friendsOff
+                <View style={s.row}>
+                  <Text style={s.rowTitle}>WhatsApp</Text>
+                  <Text style={[s.state, apps.whatsapp && s.stateOn]}>{apps.whatsapp === false ? 'Not installed' : apps.whatsapp ? 'Installed' : 'Checking'}</Text>
+                  {waAction ? <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={waAction.run}><Text style={s.btnSmallText}>{waAction.label}</Text></Pressable> : null}
+                </View>
+                {Object.entries(PERMS).map(([k, p]) => (
+                  <View key={k} style={s.row}>
+                    <Text style={s.rowTitle}>{p.label}</Text>
+                    <Text style={[s.state, perms[k] === 'on' && s.stateOn]}>{perms[k] === 'on' ? 'Allowed' : perms[k] === 'denied' ? 'Blocked' : 'Off'}</Text>
+                    {perms[k] === 'on'
+                      ? null
+                      : <Pressable accessibilityRole="button" accessibilityLabel={`${perms[k] === 'denied' ? 'Open Settings for' : 'Allow'} ${p.label}`} style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => allow(k)}><Text style={s.btnSmallText}>{perms[k] === 'denied' ? 'Open Settings' : 'Allow'}</Text></Pressable>}
+                  </View>
+                ))}
+                <Text style={s.h3}>Appearance</Text>
+                <View style={[s.seg, { marginTop: scale[200] }]} accessibilityRole="radiogroup">
+                  {[['dark', 'Dark'], ['light', 'Light'], ['system', 'System']].map(([k, label]) => (
+                    <Pressable key={k} accessibilityRole="radio" accessibilityState={{ selected: look === k }} style={[s.segBtn, look === k && s.segOn]} onPress={() => setLook(k)}>
+                      <Text style={[s.segText, look === k && s.segTextOn]}>{label}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <View style={[s.row, { marginTop: scale[200] }]}>
+                  <Text style={s.rowTitle}>Chat</Text>
+                  <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={clearChat}><Text style={[s.btnSmallText, { color: C.bad }]}>Clear chat</Text></Pressable>
+                </View>
+              </View>
+              )
+            : null}
+          {tab === 'models'
             ? (
-              <View style={[s.row, { gap: 8 }]}>
-                <Text style={[s.muted, { flex: 1 }]}>{friendsOff === 'locked' ? 'Friends wait until the phone is unlocked once.' : friendsOff === 'unsaved' ? 'Friends are off: their key could not be saved. Restart Jarvis.' : 'Friends are off: their key on this phone cannot be read.'}</Text>
+              <View>
+                <Text style={s.muted}>{[diskFreeGB() != null ? `${diskFreeGB().toFixed(1)} GB storage free` : null, mem ? `${Math.round(mem.availableMB)} MB memory free` : null].filter(Boolean).join(', ')}</Text>
+                {Object.entries(FEATURES).filter(([, f]) => !f.hidden).map(([name, f]) => (
+                  <View key={name} style={s.row}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.rowTitle}>{f.label}</Text>
+                      <Text style={s.small}>{f.detail}, {f.needMB} MB memory</Text>
+                    </View>
+                    <Text style={[s.state, { flex: 0 }, features[name]?.state === 'ready' && s.stateOn, ['no-room', 'no-disk', 'crashed', 'failed'].includes(features[name]?.state) && { color: C.bad }]}>{stateShort(features[name])}</Text>
+                    {f.required ? null : <Switch value={enabled(name)} onValueChange={(v) => setEnabled(name, v)} trackColor={{ true: C.k.Surface.highlighted, false: C.raised }} thumbColor={C.k.Surface.knob} ios_backgroundColor={C.raised} accessibilityLabel={f.label} />}
+                  </View>
+                ))}
+              </View>
+              )
+            : null}
+          {tab === 'friends'
+            ? (
+              <View>
+                <View style={s.row}>
+                  <Text style={s.rowTitle}>P2P</Text>
+                  <Text style={[s.state, p2pOn && !friendsOff && s.stateOn]}>{friendsOff === 'locked' ? 'Waiting for unlock' : friendsOff ? 'Off' : p2pOn ? 'On' : friendList.length ? 'Starting' : 'Off'}</Text>
                 {friendsOff !== 'unsaved'
                   ? <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => friendsBox.retry().then(() => { showFriendsOff(); refreshFriends() }).catch((e) => { log(`FRIENDS retry failed ${e?.message || e}`); showFriendsOff() })}><Text style={s.btnSmallText}>Try again</Text></Pressable>
                   : null}
@@ -1715,23 +1750,28 @@ export default function App () {
                     ><Text style={s.btnSmallText}>Reset key</Text></Pressable>
                     )
                   : null}
-              </View>
-              )
-            : null}
-          {friendList.map((f) => (
-            <View key={f.publicKey || f.name} style={[s.row, { gap: 8 }]}>
-              <Text style={[s.rowTitle, { flex: 1 }]}>{f.name}</Text><Text style={s.muted}>{f.online ? 'Online' : f.met === false ? 'Not met yet' : 'Offline'}</Text>
-              <Pressable
-                accessibilityRole="button" accessibilityLabel={`Remove ${f.name}`} hitSlop={4} style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn]}
-                onPress={() => Alert.alert(`Remove ${f.name}?`, `${f.name}'s Jarvis can no longer ask you anything. To add them back, you make a new code.`, [
-                  { text: 'Keep', style: 'cancel' },
-                  { text: 'Remove', style: 'destructive', onPress: () => friendsBox.remove(f.publicKey).then(refreshFriends).catch((e) => log(`FRIENDS remove failed ${e?.message || e}`)) }
-                ])}
-              ><MaterialIcons name="person-remove" size={20} color={C.text} /></Pressable>
-            </View>
-          ))}
+                </View>
+                {friendsOff && friendsOff !== 'locked' ? <Text style={s.err}>{friendsOff === 'unsaved' ? 'Key not saved. Restart Jarvis.' : 'Key on this phone unreadable.'}</Text> : null}
+                {friendList.length ? null : <Text style={s.muted}>No friends yet</Text>}
+                {friendList.map((f) => {
+                  const where = f.online ? (f.near ? 'Nearby' : 'Online') : f.met === false ? 'Not met' : 'Offline'
+                  return (
+                    <View key={f.publicKey || f.name} style={s.row}>
+                      <Text style={s.rowTitle} numberOfLines={1}>{f.name}</Text>
+                      <View style={[s.dot, { backgroundColor: where === 'Nearby' ? C.k.Text.success : where === 'Online' ? C.acc : C.k.Text.disabled }]} />
+                      <Text style={[s.state, { flex: 0 }]}>{where}</Text>
+                      <Pressable
+                        accessibilityRole="button" accessibilityLabel={`Remove ${f.name}`} hitSlop={4} style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn]}
+                        onPress={() => Alert.alert(`Remove ${f.name}?`, `${f.name}'s Jarvis can no longer ask you anything. To add them back, you make a new code.`, [
+                          { text: 'Keep', style: 'cancel' },
+                          { text: 'Remove', style: 'destructive', onPress: () => friendsBox.remove(f.publicKey).then(refreshFriends).catch((e) => log(`FRIENDS remove failed ${e?.message || e}`)) }
+                        ])}
+                      ><MaterialIcons name="person-remove" size={20} color={C.text} /></Pressable>
+                    </View>
+                  )
+                })}
           {friendCode?.mine
-            ? <Text style={s.muted} selectable>Code shared. It works once, within 10 minutes, while Jarvis stays open.</Text>
+            ? <Text style={s.muted} selectable>Code shared: works once, for 10 minutes</Text>
             : null}
           {friendCode?.inviting
             ? (
@@ -1755,26 +1795,17 @@ export default function App () {
                 <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => setFriendCode({ input: '' })}><Text style={s.btnSmallText}>Add a code</Text></Pressable>
               </View>
               )}
-          <Text style={s.h3}>Access</Text>
-          {Object.entries(PERMS).map(([k, p]) => (
-            <View key={k} style={s.row}>
-              <Text style={[s.rowTitle, { flex: 1 }]}>{p.label}</Text>
-              {perms[k] === 'on'
-                ? <Text style={s.muted}>On</Text>
-                : <Pressable accessibilityRole="button" style={({ pressed }) => [s.btnSmall, pressed && s.btnSmallOn]} onPress={() => allow(k)}><Text style={s.btnSmallText}>{perms[k] === 'denied' ? 'Open Settings' : 'Allow'}</Text></Pressable>}
-            </View>
-          ))}
-          <Text style={s.h3}>Appearance</Text>
-          <View style={s.seg} accessibilityRole="radiogroup">
-            {[['dark', 'Dark'], ['light', 'Light'], ['system', 'System']].map(([k, label]) => (
-              <Pressable key={k} accessibilityRole="radio" accessibilityState={{ selected: look === k }} style={[s.segBtn, look === k && s.segOn]} onPress={() => setLook(k)}>
-                <Text style={[s.segText, look === k && s.segTextOn]}>{label}</Text>
-              </Pressable>
-            ))}
-          </View>
-          {mem ? <Text style={s.muted}>{Math.round(mem.footprintMB)} MB used, {Math.round(mem.availableMB)} MB left of {(mem.totalMB / 1024).toFixed(0)} GB</Text> : null}
+                {friendsBox.publicKey
+                  ? (
+                    <View style={[s.row, { marginTop: scale[400] }]}>
+                      <Text style={s.rowTitle}>This phone</Text>
+                      <Text style={[s.state, s.mono]} selectable>{friendsBox.publicKey.slice(0, 8)}</Text>
+                    </View>
+                    )
+                  : null}
               </View>
-              )}
+              )
+            : null}
           <Pressable accessibilityRole="button" style={({ pressed }) => [s.btn, pressed && s.btnOn]} onPress={() => setSettings(false)}><Text style={s.btnText}>Done</Text></Pressable>
         </ScrollView>
         </KeyboardAvoidingView>
@@ -1783,10 +1814,18 @@ export default function App () {
   )
 }
 
-function stateText (f) {
-  if (!f) return 'waiting'
-  return { ready: 'ready', standby: 'loads when used', loading: `loading ${f.pct || 0}%`, off: 'off', idle: 'off', 'no-room': 'not enough memory', 'no-disk': 'not enough storage on the phone', crashed: 'turned off after a crash', failed: 'failed to load' }[f.state] || f.state
+// Settings: one job per tab. The wallet is on Android only.
+const SETTINGS_TABS = Platform.OS === 'android'
+  ? [['setup', 'Setup'], ['models', 'Models'], ['friends', 'Friends'], ['wallet', 'Wallet']]
+  : [['setup', 'Setup'], ['models', 'Models'], ['friends', 'Friends']]
+/** Free storage on the phone in GB, or null when it cannot be read. */
+function diskFreeGB () { try { const b = Paths.availableDiskSpace; return typeof b === 'number' && b > 0 ? b / 1e9 : null } catch { return null } }
+/** A model's state in one or two words (Settings > Models). */
+function stateShort (f) {
+  if (!f) return 'Waiting'
+  return { ready: 'Ready', standby: 'On demand', loading: `Loading ${f.pct || 0}%`, off: 'Off', idle: 'Off', 'no-room': 'No memory', 'no-disk': 'No space', crashed: 'Crashed', failed: 'Failed' }[f.state] || f.state
 }
+
 
 // Cards that show content the user reads themselves (an email, a list, a conversation).
 const READING = new Set(['email', 'emails', 'messages'])
@@ -2234,7 +2273,7 @@ function makeStyles (C) {
     sheet: { marginTop: 'auto', backgroundColor: C.bg, borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl, paddingHorizontal: scale[400], paddingTop: scale[200], paddingBottom: scale[800], gap: scale[300], borderColor: C.line, borderWidth: 1 },
     sheetHead: { flexDirection: 'row', alignItems: 'center', marginRight: -scale[200] },
     seg: { flexDirection: 'row', backgroundColor: k.Surface['primary-elevated'], borderRadius: radius.md, padding: scale[100], gap: scale[100] },
-    segBtn: { flex: 1, minHeight: 36, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center' },
+    segBtn: { flex: 1, minHeight: 44, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center' },
     segOn: { backgroundColor: C.raised },
     segText: { ...type['M/Medium'], color: C.muted },
     segTextOn: { color: C.text },
@@ -2246,13 +2285,18 @@ function makeStyles (C) {
     holdRow: { flexDirection: 'row', alignItems: 'baseline', gap: scale[200] },
     holdBig: { ...type.H4, fontSize: 32, lineHeight: 40, color: k.Text.heading, fontVariant: ['tabular-nums'] },
     holdUnit: { ...type.H6, color: C.muted },
-    btnSmall: { borderRadius: radius.md, paddingHorizontal: scale[300], paddingVertical: scale[200], minHeight: 36, justifyContent: 'center', alignItems: 'center', backgroundColor: k.Surface['primary-elevated'] },
+    btnSmall: { borderRadius: radius.md, paddingHorizontal: scale[300], paddingVertical: scale[200], minHeight: 44, justifyContent: 'center', alignItems: 'center', backgroundColor: k.Surface['primary-elevated'] },
     btnSmallOn: { backgroundColor: k.Surface['primary-pressed'] },
     btnSmallText: { ...type.Button, color: C.text },
     err: { ...type['M/Regular'], color: C.bad },
     off: { opacity: 0.4 },
     formInput: field,
     row: { flexDirection: 'row', alignItems: 'center', gap: scale[300], minHeight: 48, paddingVertical: scale[100] },
-    rowTitle: { ...type['L/Regular'], color: C.text }
+    rowTitle: { ...type['L/Regular'], color: C.text, flexShrink: 1 },
+    // Settings rows: what it is (left), its state (right, dim), one action.
+    state: { ...type['M/Regular'], color: C.muted, flex: 1, textAlign: 'right' },
+    stateOn: { color: k.Text.success },
+    small: { ...type.Caption, color: C.muted },
+    mono: { fontVariant: ['tabular-nums'] }
   })
 }
