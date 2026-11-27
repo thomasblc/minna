@@ -16,7 +16,7 @@ paste a secret, a recovery phrase or a log with personal content into a report.
 |---|---|---|
 | Personal data read by tools | contacts, calendar, SMS, WhatsApp, mail, screen, photos | private, and the main source of prompt injection |
 | Actions taken for the user | sends (SMS, WhatsApp, mail), calendar writes, contact saves, payments | a wrong action cannot be taken back |
-| Wallet recovery phrase | Android: Keystore-wrapped vault opened by biometrics | controls funds (testnet only today) |
+| Wallet recovery phrase | Android: Keystore-wrapped vault opened by biometrics. iPhone: Keychain item, this device only, passcode required, Face ID or passcode on every read | controls funds (testnet only today) |
 | Mail password | Mac: Electron safeStorage. Phone: SecureStore, `WHEN_UNLOCKED_THIS_DEVICE_ONLY`. One logged-in IMAP connection per account stays open in memory (`core/mail/session.mjs`), logged out after 25 min unused, on Disconnect or on a new password | access to the user's mailbox |
 | P2P identity key | Mac: `out/` JSON, mode 0600. Android: Keystore (AES-GCM). iPhone: Keychain, this device only | lets someone speak as this device to friends |
 | Android release signing key | `~/.config/jarvis-signing` on the build Mac, mode 600 | lets someone ship an update that replaces Jarvis |
@@ -110,7 +110,7 @@ word allowlist, so a code read from an SMS cannot leave. Checked on the iPhone 1
 (2026-11-26): after a remove, asks and notes fail; re-pair works; an unused invite closes after
 10.5 min.
 
-**Wallet.** Sepolia testnet only. Android: AES-GCM key in the Android Keystore, user
+**Wallet.** Sepolia testnet only. iPhone: the phrase is a Keychain item (`WhenPasscodeSetThisDeviceOnly`, `.userPresence`, a fresh context per read), so every read asks Face ID or the passcode, only with Jarvis on screen; the app switcher and screen recording show a black cover. Android: AES-GCM key in the Android Keystore, user
 authentication required, opened by BiometricPrompt with a CryptoObject. Test sends are capped at
 1,000 USD₮. The network fee shown on the card is the maximum the send may spend, and a send without
 an approved fee is refused. The model proposes, the user confirms with a biometric.
@@ -174,7 +174,6 @@ Planned in phase 1 or 2:
 - **Recovery phrase.** It travels as a string from React Native to the Bare worker on each send and
   stays in React state after creation. Fix: keep it in native code or the worker, send a sign
   request. Required before any mainnet use.
-- **iOS wallet vault** is not built (no Keychain code).
 - **Secrets at rest.** The P2P key is plain JSON on the Mac (mode 0600). iOS app state is in
   UserDefaults. Fix: Keychain, file protection classes, Mac data out of the source folder.
 - **iPhone 13 P2P key in old backups.** From 2026-11-17 to 2026-11-26 the key was plain JSON in a
