@@ -598,7 +598,7 @@ export default function App () {
   // Test: --mail-form=<address> opens the email form with that address and presses Continue.
   useEffect(() => {
     const a = arg('mail-form', null)
-    if (a && !mailBox.conf) { setSettingsRaw(true); mailLookup(a).then((r) => setMailForm({ step: 'password', address: a, password: '', help: r.appPasswords })).catch((e) => setMailForm({ step: 'address', address: a, password: '', error: String(e?.message || e) })) }
+    if (a && !mailBox.conf) { setTab('setup'); setSettingsRaw(true); mailLookup(a).then((r) => setMailForm({ step: 'password', address: a, password: '', help: r.appPasswords })).catch((e) => setMailForm({ step: 'address', address: a, password: '', error: String(e?.message || e) })) }
   }, [])
   // Checked at launch and each time Jarvis comes back (the user may have just installed one).
   useEffect(() => {
@@ -1801,7 +1801,7 @@ export default function App () {
                   )
                 })}
           {friendCode?.mine
-            ? <Text style={s.muted} selectable>Code shared: works once, for 10 minutes</Text>
+            ? <Text style={s.muted} selectable>Code shared: works once, 10 minutes, Jarvis open</Text>
             : null}
           {friendCode?.inviting
             ? (
