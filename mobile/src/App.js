@@ -470,11 +470,41 @@ export default function App () {
     // the mail connection is checked, so the next question does not wait on a dead one.
     // Android leaves the screen for a fraction of a second during some requests: only a real absence counts.
     let awayAt = 0
+    // iOS takes back a suspended app's sockets: after a lock the swarm kept a dead socket and stayed
+    // deaf until a relaunch. So on iOS the swarm stops cleanly on leaving the screen and starts again
+    // with a fresh socket on return (the worker serialises the two, so a 3 s lock is safe). Android
+    // keeps the swarm running: a friend may ask while its screen is off.
+    let paused = false
     const sub = AppState.addEventListener('change', (st) => {
-      if (st === 'background') { awayAt = Date.now(); return }
-      if (st !== 'active' || !awayAt || Date.now() - awayAt < 20e3) return
+      if (st === 'background') {
+        awayAt = Date.now()
+        if (Platform.OS === 'ios' && friendsBox.started) {
+          paused = true
+          bare.friendsSuspend().then((r) => log(`FRIENDS suspend ${r?.ms ?? '?'} ms${r?.suspended ? '' : ', not suspended'}`)).catch((e) => log(`FRIENDS suspend failed: ${e?.name || 'Error'}`))
+        }
+        return
+      }
+      if (st !== 'active') return
+      const resumed = paused
+      if (paused) {
+        paused = false
+        const t = Date.now()
+        bare.friendsResume().then(async (r) => {
+          log(`FRIENDS resume ${r?.ms ?? '?'} ms${r?.suspended ? ', still suspended' : ''}`)
+          // How long until a friend shows online again (none: nothing to wait for).
+          for (let i = 0; i < 240; i++) {
+            const l = await friendsBox.list().catch(() => null)
+            if (!l?.friends?.length) return
+            if (l.friends.some((f) => f.online)) { log(`FRIENDS back online ${Date.now() - t} ms after resume`); return }
+            await new Promise((res) => setTimeout(res, 250))
+          }
+          log('FRIENDS not back online 60 s after resume')
+        }).catch((e) => log(`FRIENDS resume failed: ${e?.name || 'Error'}`))
+      }
+      if (!awayAt || Date.now() - awayAt < 20e3) return
       awayAt = 0
-      if (friendsBox.started) bare.friendsWake().then((r) => { if (r?.away) log(`FRIENDS wake: ${r.away} away, dialing again`) }).catch(() => {})
+      // After a resume the worker already dials everyone; the wake probe is for a swarm that kept running.
+      if (friendsBox.started && !resumed) bare.friendsWake().then((r) => { if (r?.away) log(`FRIENDS wake: ${r.away} away, dialing again`) }).catch(() => {})
       if (mailBox.conf) mailBox.warm('resume')
     })
     return () => { clearInterval(t); sub.remove() }
