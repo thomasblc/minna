@@ -207,7 +207,7 @@ export default definePlugin({
     }),
     mailRead: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const t = timed(); const mine = {}; try { const mails = await account(req).read(req.query || {}, mine); return json({ mails, timing: { ...t.done(), reused: !!mine.reused, bytes: mine.bytes || 0 } }) } finally { t.stop() } } }),
     friendsStart: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const f = startFriends(req); const out = { publicKey: f.publicKey, friends: f.list(), ...(created ? { created } : {}) }; created = null; return out } }),
-    friendsList: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => ({ friends: need().list(), notes: notes.splice(0), asks: asks.splice(0), contactRequests: contactReqs.splice(0), openInvites: need().openInvites() }) }),
+    friendsList: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => ({ friends: need().list(), notes: notes.splice(0), asks: asks.splice(0), contactRequests: contactReqs.splice(0), openInvites: need().openInvites(), suspended: need().isSuspended() }) }),
     friendsInvite: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ code: await need().invite(req.name ? String(req.name) : null) }) }),
     friendsRespondContact: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ shared: need().respondContact(String(req.requestId || ''), req.email == null ? null : String(req.email)) }) }),
     friendsRename: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ name: need().renameFriend(String(req.publicKey || ''), String(req.name || '')) }) }),
@@ -216,6 +216,9 @@ export default definePlugin({
     friendsAsk: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => json(await need().ask(String(req.friend), String(req.intent), req.payload || {}, Number(req.ms) || 8000)) }),
     // The app is back on screen: friends who are away are looked up and dialed again.
     friendsWake: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => ({ away: friends ? friends.wake() : 0 }) }),
+    // The app left the screen / came back (iOS): the swarm stops and starts again with a fresh socket.
+    friendsSuspend: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => (friends ? { ...(await friends.suspend()), suspended: friends.isSuspended() } : { ms: 0, suspended: false, off: true }) }),
+    friendsResume: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => (friends ? { ...(await friends.resume()), suspended: friends.isSuspended() } : { ms: 0, suspended: false, off: true }) }),
     // The mail connection opened ahead of the first question (at launch, once an account is set).
     mailWarm: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const timing = {}; const ok = await account(req).warm(timing); return json({ ok, timing }) } }),
     // Mail disconnected in Settings: the open connection logs out and its password leaves memory.

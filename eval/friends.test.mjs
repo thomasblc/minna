@@ -512,3 +512,39 @@ test('an invite code whose secret or key is not 32-byte hex is refused', async (
   for (const o of [{ s: 5, k }, { s: { a: 1 }, k }, { s: 'ab', k }, { s: k, k: 7 }, { s: k.toUpperCase(), k }]) await assert.rejects(j.f.accept(code(o)), /Not a Jarvis invite/)
   assert.equal(j.f.list().length, 0)
 })
+
+test('suspend and resume: run one after the other, nothing dialed while suspended, friends dialed on resume', async () => {
+  const pk = crypto.randomBytes(32).toString('hex')
+  const j = jarvis('Me', [{ name: 'Alex', publicKey: pk, topic: crypto.randomBytes(32).toString('hex') }])
+  const sw = j.swarm()
+  const order = []
+  let release
+  sw.suspend = async () => { order.push('suspend start'); for (const c of [...live]) c.destroy(); await new Promise((r) => { release = r }); order.push('suspend end') }
+  sw.resume = async () => { order.push('resume') }
+  const live = [connect(sw, pk, { type: 'hello', name: 'Alex', publicKey: pk })]
+  assert.equal(j.f.list()[0].online, true)
+  // A resume asked while the suspend is still running waits for it (a 3 s lock).
+  const s = j.f.suspend(); const r = j.f.resume()
+  await new Promise((res) => setImmediate(res))
+  assert.equal(j.f.isSuspended(), true)
+  assert.equal(j.f.list()[0].online, false)
+  const dials = sw.dialed.length
+  j.clock.tick(30e3); j.clock.tick(30e3)
+  assert.equal(sw.dialed.length, dials) // nothing while suspended
+  assert.equal(j.f.wake(), 0)
+  release()
+  assert.equal((await s).already, undefined)
+  assert.equal((await r).already, undefined)
+  assert.deepEqual(order, ['suspend start', 'suspend end', 'resume'])
+  assert.equal(j.f.isSuspended(), false)
+  assert.equal(sw.dialed.length, dials + 1) // dialed at once on resume
+  j.clock.tick(30e3); assert.equal(sw.dialed.length, dials + 2) // and every 30 s
+  // Our own suspend closing Alex's connection did not spend Alex's hourly window: a real leave opens one.
+  for (let i = 0; i < 25; i++) j.clock.tick(30e3)
+  connect(sw, pk, { type: 'hello', name: 'Alex', publicKey: pk }).destroy()
+  const n = sw.dialed.length; j.clock.tick(30e3); assert.equal(sw.dialed.length, n + 1)
+  // Twice in a row is harmless.
+  assert.equal((await j.f.resume()).already, true)
+  sw.suspend = async () => {}
+  await j.f.suspend(); assert.equal((await j.f.suspend()).already, true)
+})

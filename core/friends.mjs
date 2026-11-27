@@ -171,6 +171,11 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   const closeArmedAt = new Map() // publicKeyHex -> when that window was opened
   let retryTimer = null
   let stopped = false
+  // suspend()/resume(): the app leaving and coming back to the screen (iOS takes back a suspended app's
+  // sockets: without this the swarm stayed deaf after a lock). One at a time, in the order asked.
+  let suspended = false
+  let lifecycle = Promise.resolve()
+  const serial = (fn) => { const p = lifecycle.then(fn, fn); lifecycle = p.catch(() => {}); return p }
   // Open connections from keys that were strangers when they connected; counted on the fly (a key that
   // became a friend on another connection no longer counts), never with a running total that can drift.
   const strangerConns = new Set()
@@ -263,7 +268,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     // A stranger (let in only because an invite is open) proves it in its hello or is cut. Nothing is
     // kept about it, and the log says nothing about who it was.
     const deadline = stranger ? later(() => { if (!known(pk)) { logClosed(); kill() } }, HELLO_MS) : null
-    conn.on('close', () => { dead = true; settle(); cancel(deadline); if (peers.get(pk)?.conn === conn) { peers.delete(pk); keepTrying(pk) } })
+    conn.on('close', () => { dead = true; settle(); cancel(deadline); if (peers.get(pk)?.conn === conn) { peers.delete(pk); if (!suspended) keepTrying(pk) } })
     if (known(pk)) { peers.set(pk, { conn, send, near }); onLog({ kind: 'p2p', what: `Connected to ${friendName(pk)}'s Jarvis` }) }
     // A newcomer on an invite topic introduces itself with the proof.
     // iproofs: this Jarvis proves it holds the secrets of its own open invites, so a friend who
@@ -399,7 +404,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   const inWindow = (pk) => now() < Math.max(allUntil, friendUntil.get(pk) || 0)
   const tick = () => {
     retryTimer = null
-    if (stopped) return
+    if (stopped || suspended) return
     for (const [pk, t] of friendUntil) if (now() >= t) friendUntil.delete(pk)
     if (now() >= allUntil && !friendUntil.size) return
     redialAway(inWindow)
@@ -409,7 +414,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   // connects and leaves again and again (on purpose, or a flaky network) cannot keep the 30 s loop
   // going for ever. Launch, wake() (the user came back) and accept() open one for every friend.
   function keepTrying (closed = null) {
-    if (stopped) return
+    if (stopped || suspended) return
     if (closed) {
       if (now() - (closeArmedAt.get(closed) ?? -Infinity) < CLOSE_REARM_MS) return
       closeArmedAt.set(closed, now()); friendUntil.set(closed, now() + RETRY_FOR)
@@ -534,6 +539,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
      * Returns how many friends were offline.
      */
     wake () {
+      if (suspended) return 0
       keepTrying()
       for (const [pk, p] of peers) {
         const read = p.conn?.rawBytesRead
@@ -543,6 +549,29 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       }
       return redialAway()
     },
+    /**
+     * The app leaves the screen: every connection closes, the DHT and its socket stop (friends show
+     * offline). Resolves with how long it took ({ ms }), `already` when it was suspended.
+     */
+    suspend: () => serial(async () => {
+      if (stopped || suspended) return { ms: 0, already: true }
+      const t0 = now()
+      suspended = true
+      cancel(retryTimer); retryTimer = null
+      try { await swarm.suspend?.() } catch {}
+      return { ms: now() - t0 }
+    }),
+    /** Back on screen: the socket is bound again, topics announced, friends dialed now and every 30 s. */
+    resume: () => serial(async () => {
+      if (stopped || !suspended) return { ms: 0, already: true }
+      const t0 = now()
+      try { await swarm.resume?.() } catch {}
+      suspended = false
+      keepTrying()
+      redialAway()
+      return { ms: now() - t0 }
+    }),
+    isSuspended: () => suspended,
     destroy: () => { stopped = true; cancel(retryTimer); retryTimer = null; for (const s of [...invites.keys()]) closeInvite(s); for (const id of [...contactRequests.keys()]) answerContact(id, null); return swarm.destroy() }
   }
 }
