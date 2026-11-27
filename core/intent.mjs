@@ -3,6 +3,29 @@
 // model's first step (thinking, then the tool call) is 8 to 15 s; reading these requests in code
 // takes under a millisecond.
 //
+// Rule families (at most 20: over 20 means removing one). Each routed turn logs `ROUTE <id>`, an English
+// turn that reaches the model `ROUTE none`. Any family can be turned off without a build:
+// setState('route.off', [ids]) or the launch argument --route-off=<id,...> (ctx.routeOff).
+//   weather          the forecast, here or in a town            get_weather
+//   location         where am I                                  get_location
+//   contact          a contact's number, email, address          find_contact
+//   via-contact      the weather or the way to a contact's place find_contact, then get_weather / get_directions
+//   birthdays        upcoming birthdays                          upcoming_birthdays
+//   directions       the way or the time to a place              get_directions
+//   calendar         what is on, am I free                       read_calendar
+//   wallet-balance   the wallet balance                          wallet_balance
+//   friend-free      is a friend free (their Jarvis)             ask_friend_availability
+//   friend-when      when is a friend free                       friend_free_slots
+//   mail-read        new mail, from someone, about, sent         read_emails (said by code)
+//   event-create     a plain calendar entry                      create_event (card)
+//   friend-booking   book a time with a friend, invite them      create_event (card)
+//   pay              send USD₮ to an address or a friend          send_crypto (card; core/agent.mjs)
+//   texts-read       new texts, did X text me, my last message   read_messages (said by code; Android)
+//   text-send        text/tell/let X know <the user's words>     send_message (card)
+//   web-search       search for / look up / who won / opening    web_search, then one model step, no tools
+//   screen-read      what's on my screen, read this page         look_at_screen, then one model step (Android)
+//   mail-summary     summarize my emails, read me the email      read_emails, then one model step, no tools
+//
 // Only a whole, plain request matches: one look-up, nothing to send or change, no second request.
 // Anything else, or a result our code cannot say as it is (no such contact, two contacts, an
 // unknown city), goes to the model as before (agent.mjs). The rules describe how these questions
@@ -173,8 +196,8 @@ const MESSAGING = /\b(?:text|texted|sms|whatsapp|message|messages|messaged|teleg
  * `recent`: the last turns' text. Without an email word, a request is routed only when the device
  * cannot read texts, and not right after a conversation about texts ("text Alex", then "did he reply").
  */
-export function mailCalls (text, { tools = [], recent = '' } = {}) {
-  if (!tools.includes('read_emails')) return null
+export function mailCalls (text, { tools = [], recent = '', off = [] } = {}) {
+  if (!tools.includes('read_emails') || offHas(off, 'mail-read')) return null
   const raw = String(text || '')
   if (!raw.trim() || raw.length > 120) return null
   const t = clean(raw)
@@ -213,11 +236,27 @@ export function mailCalls (text, { tools = [], recent = '' } = {}) {
  * The tool calls for a plain English look-up, or null when the model should read the request.
  * `tools`: the tools this device offers (a call is only made to one of them).
  */
-export function directCalls (text, { tools = [], now = new Date(), friends = [], lastFriend = null, lastDay = null, recent = '' } = {}) {
+export function directCalls (text, { tools = [], now = new Date(), friends = [], lastFriend = null, lastDay = null, recent = '', off = [] } = {}) {
   const raw = String(text || '')
   if (!raw.trim() || raw.length > 120) return null
-  const mail = mailCalls(raw, { tools, recent })
-  if (mail) return mail
+  const mail = mailCalls(raw, { tools, recent, off })
+  if (mail) return tag('mail-read', mail)
+  const texts = textsCalls(raw, { tools, off })
+  if (texts) return texts
+  const r = lookups(raw, { tools, now, friends, lastFriend, lastDay })
+  if (!r) return null
+  const id = lookupId(r)
+  return offHas(off, id) ? null : tag(id, r)
+}
+// The family of a look-up, from its tool calls.
+const LOOKUP_ID = { friend_free_slots: 'friend-when', ask_friend_availability: 'friend-free', get_weather: 'weather', get_location: 'location', find_contact: 'contact', upcoming_birthdays: 'birthdays', get_directions: 'directions', read_calendar: 'calendar', wallet_balance: 'wallet-balance' }
+const lookupId = (calls) => (calls.length > 1 && calls[0].name === 'find_contact' ? 'via-contact' : LOOKUP_ID[calls[0].name] || calls[0].name)
+/** The calls, each marked with the rule family that routed them (agent.mjs logs ROUTE <id>). */
+const tag = (id, calls) => calls && calls.map((c) => ({ ...c, route: id }))
+const offHas = (off, id) => (Array.isArray(off) ? off : [...(off || [])]).includes(id)
+/** The family of routed calls, or null. */
+export const routeOf = (calls) => calls?.[0]?.route || null
+function lookups (raw, { tools, now, friends, lastFriend, lastDay }) {
   let t = clean(raw)
   if (!t || /\b(and|then|also|but|or|send|text|tell|email|call|remind|book|add|move|cancel|change|save|delete)\b/.test(t)) return null
   const has = (n) => tools.includes(n)
@@ -318,7 +357,12 @@ const CREATE = [
 const NOT_TITLE = /\b(with|and|invite|inviting|me|him|her|them|someone|reminder|alarm|timer|calendar|agenda|schedule)\b|^(it|that|this|one|something|an? event)$/
 
 /** create_event for a plain calendar entry (English), or null. The tool shows a card to confirm. */
-export function directAction (text, { tools = [] } = {}) {
+export function directAction (text, { tools = [], off = [] } = {}) {
+  if (offHas(off, 'event-create')) return sendCalls(text, { tools, off })
+  const ev = createCalls(text, { tools })
+  return ev ? tag('event-create', ev) : sendCalls(text, { tools, off })
+}
+function createCalls (text, { tools }) {
   if (!tools.includes('create_event')) return null
   const raw = String(text || '')
   if (!raw.trim() || raw.length > 120) return null
@@ -341,8 +385,8 @@ export function directAction (text, { tools = [] } = {}) {
 // friend is named or the one this conversation is about. create_event asks the friend's Jarvis for an
 // email if the contacts have none (the friend taps Share), and stops at the card as always.
 const BOOK = /^(?:ok(?:ay)?|yes|great|perfect|good)?,? ?(?:let'?s (?:do|say|go for) |(?:book|take|schedule|go for|put) )?(?:it at |at )?(?<time>\d{1,2}(?::\d{2}| \d{2})? ?(?:am|pm))(?: (?:works|then|it is|is good))?(?: with (?<name>[a-z][a-z.'-]*(?: (?!and\b|then\b)[a-z][a-z.'-]*)?))?,? (?:and |then )?(?:send (?<who>him|her|them|[a-z][a-z.'-]*) an? invit(?:e|ation)|invite (?<who2>him|her|them|[a-z][a-z.'-]*))$/
-export function friendBooking (text, { tools = [], friends = [], lastFriend = null, lastDay = null } = {}) {
-  if (!tools.includes('create_event') || !friends.length) return null
+export function friendBooking (text, { tools = [], friends = [], lastFriend = null, lastDay = null, off = [] } = {}) {
+  if (!tools.includes('create_event') || !friends.length || offHas(off, 'friend-booking')) return null
   const raw = String(text || '')
   if (!raw.trim() || raw.length > 120) return null
   const m = BOOK.exec(clean(raw))
@@ -351,5 +395,124 @@ export function friendBooking (text, { tools = [], friends = [], lastFriend = nu
   const pick = named.length ? friends.find((f) => named.some((n) => String(f).toLowerCase() === n)) : (lastFriend && friends.includes(lastFriend) ? lastFriend : null)
   if (!pick || !lastDay) return null
   const time = m.groups.time.replace(/^(\d{1,2}) (\d{2})/, '$1:$2')
-  return [{ name: 'create_event', args: { title: `Meet ${pick}`, when: `${lastDay} at ${time}`, people: [pick] } }]
+  return tag('friend-booking', [{ name: 'create_event', args: { title: `Meet ${pick}`, when: `${lastDay} at ${time}`, people: [pick] } }])
+}
+
+// Texts (Android): what came in, from someone, the latest one. Said by code like an email (who, when,
+// a short cleaned text), the messages on their card. Anything to reply, forward or act on, or with an
+// email word, goes elsewhere.
+const TEXTW = '(?:texts?|messages?|sms|whatsapps?|whatsapp messages?)'
+const TIMEW = '(?: (?:today|this morning|this afternoon|this evening|tonight|yesterday|recently|lately))?'
+const TEXTS_NEW = [
+  new RegExp(`^(?:(?:do i have|have i got|did i get|are there|is there|got) )?any (?:new |unread )?${TEXTW}${TIMEW}$`),
+  new RegExp(`^(?:any|anything) new on whatsapp$`),
+  new RegExp(`^who (?:texted|messaged|whatsapped|wrote to) me${TIMEW}$`)
+]
+const TEXTS_LATEST = [
+  new RegExp(`^(?:read me |show me |show |what(?:'s| is| s|s) |what was )?my (?:last|latest|newest|most recent) ${TEXTW}$`)
+]
+const TEXTS_FROM = [
+  new RegExp(`^did ${NAME} (?:text|message|whatsapp|write to) me(?: back)?(?: yet)?$`),
+  new RegExp(`^what did ${NAME} (?:write|text|message)(?: me)?(?: on whatsapp)?$`),
+  new RegExp(`^(?:has|have) ${NAME} (?:texted me|messaged me|written|sent me anything|replied)(?: back)?(?: on whatsapp)?(?: yet)?$`),
+  new RegExp(`^(?:any|are there any|do i have any|did i get any|got any) (?:new )?${TEXTW} from ${NAME}$`)
+]
+/** read_messages for a plain look-up of texts (English, Android), or null. */
+export function textsCalls (text, { tools = [], off = [] } = {}) {
+  if (!tools.includes('read_messages') || offHas(off, 'texts-read')) return null
+  const raw = String(text || '')
+  if (!raw.trim() || raw.length > 120) return null
+  const t = clean(raw)
+  if (!t || SAYS_MAIL.test(t) || /\b(and|then|also|but|reply|answer|forward|send|tell|delete|summari[sz]e|summary)\b/.test(t)) return null
+  for (const re of TEXTS_FROM) {
+    const m = re.exec(t)
+    if (m) return okWho(m.groups.name) ? tag('texts-read', [{ name: 'read_messages', args: { contact: asSaid(raw, m.groups.name) } }]) : null
+  }
+  if (TEXTS_NEW.some((re) => re.test(t))) return tag('texts-read', [{ name: 'read_messages', args: /\b(new|unread)\b/.test(t) ? { unread_only: true } : {} }])
+  if (TEXTS_LATEST.some((re) => re.test(t))) return tag('texts-read', [{ name: 'read_messages', args: {} }])
+  return null
+}
+
+// Sending a text in the user's own words: "Text Alex: on my way", "Tell Luca I'm running late", "let
+// mom know I got home". Ends on the card, as always. Not routed: no message ("Text Sarah"), a
+// negation, "tell me", a question, or words that speak of the person (he, she, him, her...): those
+// must be turned into "you", the writer's job.
+const SEND_RE = [
+  /^(?<verb>text|message|sms|whatsapp)\s+(?<name>[\p{L}][\p{L}.'-]*(?:\s+[\p{L}][\p{L}.'-]*){0,2}?)\s*(?::|,|\s+that|\s+saying)\s+(?<msg>.+)$/iu,
+  /^send\s+(?<name>[\p{L}][\p{L}.'-]*(?:\s+[\p{L}][\p{L}.'-]*){0,2}?)\s+an?\s+(?<verb>text|message|sms|whatsapp)(?:\s+message)?\s*(?::|,|\s+that|\s+saying)\s+(?<msg>.+)$/iu,
+  /^(?<verb>tell)\s+(?<name>[\p{L}][\p{L}.'-]*(?:\s+[\p{L}][\p{L}.'-]*){0,2}?)\s*(?::|,|\s+that)?\s+(?<msg>(?:i|i'm|i’m|we|we're|the|it's|its|my|our|dinner|lunch|see|thanks|thank|happy|good|running|on|call|meet|yes|no|ok|okay)\b.+)$/iu,
+  /^let\s+(?<name>[\p{L}][\p{L}.'-]*(?:\s+[\p{L}][\p{L}.'-]*){0,2}?)\s+know\s+(?:that\s+)?(?<msg>.+)$/iu
+]
+const ABOUT_THEM = /\b(he|she|him|her|his|hers|they|them|their|theirs|he's|she's|they're|himself|herself)\b/i
+const NOT_SEND = /^(?:please\s+)?(?:don'?t|do not|never|what|how|should|can|could|would|why|when|who|tell me|let me)\b/i
+/** send_message for a plain text in the user's own words (English), or null. The tool shows the card. */
+export function sendCalls (text, { tools = [], off = [] } = {}) {
+  if (!tools.includes('send_message') || offHas(off, 'text-send')) return null
+  const raw = String(text || '').trim().replace(/^(?:hey |ok |okay )?jarvis,?\s+/i, '').replace(/^please,?\s+/i, '')
+  if (!raw || raw.length > 200 || NOT_SEND.test(raw)) return null
+  for (const re of SEND_RE) {
+    const m = re.exec(raw)
+    if (!m) continue
+    // "Message Alex on WhatsApp that ...": the app is not part of the name.
+    const viaWa = /\s+(?:on|via|over)\s+whatsapp$/i.test(m.groups.name)
+    const name = m.groups.name.replace(/\s+(?:on|via|over)\s+whatsapp$/i, '').trim(); const msg = m.groups.msg.trim().replace(/[.]+$/, '')
+    const low = name.toLowerCase()
+    if (!okName(low) || /^(me|us|you|him|her|them|everyone|someone)$/.test(low) || PRONOUN.test(low)) return null
+    if (!msg || msg.length < 2 || ABOUT_THEM.test(msg) || /\?$/.test(msg) || /\b(and then|then|also send|and send|and email)\b/i.test(msg)) return null
+    const app = viaWa || /whatsapp/i.test(m.groups.verb) ? { app: 'whatsapp' } : {}
+    return tag('text-send', [{ name: 'send_message', args: { contact: name, text: msg, ...app } }])
+  }
+  return null
+}
+
+// Look-ups whose answer must be written from what was found: the web, the screen, a mail to summarise.
+// Our code runs the tool (the model's first step is skipped), then one model step writes the answer
+// with no tool run (the turn is untrusted; links and addresses are cleaned from what is said).
+const SEARCH_RE = [
+  /^(?:search the web|search online|search google|search the internet|do a search|look online|search)(?: for)? (?<q>.{3,90})$/,
+  /^(?:look up|google|search up) (?<q>.{3,90})$/,
+  /^(?<q>who won (?:the )?.{3,90})$/,
+  /^(?<q>(?:what time|when) (?:does|do|is) .{2,60} (?:open|close|closing|opening)(?: today| tomorrow| tonight| on [a-z]+)?)$/,
+  /^(?<q>(?:is|are) .{2,60} open (?:now|today|right now|tonight|tomorrow))$/
+]
+const NOT_SEARCH = /\b(my|me|i|email|emails|mail|inbox|text|texts|message|messages|calendar|contact|contacts|screen|wallet|balance|photo)\b|'s (?:phone|number|address|email|birthday|mobile)\b/
+const SCREEN_RE = [
+  /^what(?:'s| is| s|s) on (?:my|the|this) screen(?: right now| now)?$/,
+  /^what am i looking at(?: right now| now)?$/,
+  /^(?:read|summari[sz]e|explain|sum up)(?: me)? (?:this|the|my) (?:page|screen|article|post|text)(?: to me| for me)?$/,
+  /^(?:read|summari[sz]e|explain|sum up)(?: me)? (?:the )?(?:article|page|post) i(?:'m| am| m) (?:reading|on|looking at)$/,
+  /^(?:read|summari[sz]e) (?:what(?:'s| is| s)) on (?:my|the) screen$/
+]
+const MAILSUM_RE = [
+  new RegExp(`^(?:summari[sz]e|sum up|give me (?:a )?(?:quick |short )?summary of|recap) (?:my |the )?(?:(?:last|latest|newest|recent) )?(?:(?:\\d+|two|three|four|five) )?(?:new |unread )?${MAILW}(?: from (?<who>today|${W}(?: ${W})?))?$`),
+  new RegExp(`^(?:summari[sz]e|sum up|give me (?:a )?(?:quick |short )?summary of|recap) (?:today'?s|today s) ${MAILW}$`),
+  new RegExp(`^read(?: me)? (?:the |my )?(?:(?:last|latest|newest) )?(?:email|e mail|mail)(?: from (?<who>${W}(?: ${W})?))?$`),
+  new RegExp(`^what(?:'s| is| s|s) in (?:my|the) (?:latest|last|newest) (?:email|e mail|mail)$`)
+]
+/** A tool our code runs before one model step with no tools (web, screen, mail summary), or null. */
+export function readCalls (text, { tools = [], off = [] } = {}) {
+  const raw = String(text || '')
+  if (!raw.trim() || raw.length > 120) return null
+  const t = clean(raw)
+  if (!t || /\b(and|then|also|but|send|text|tell|reply|forward|email him|email her|delete|save|book|add)\b/.test(t)) return null
+  if (tools.includes('look_at_screen') && !offHas(off, 'screen-read') && SCREEN_RE.some((re) => re.test(t))) return tag('screen-read', [{ name: 'look_at_screen', args: {}, answer: true }])
+  if (tools.includes('read_emails') && !offHas(off, 'mail-summary')) {
+    for (const re of MAILSUM_RE) {
+      const m = re.exec(t)
+      if (!m) continue
+      const who = m.groups?.who
+      if (who && who !== 'today' && !okWho(who)) return null
+      return tag('mail-summary', [{ name: 'read_emails', args: who && who !== 'today' ? { from: asSaid(raw, who) } : {}, answer: true }])
+    }
+  }
+  if (tools.includes('web_search') && !offHas(off, 'web-search')) {
+    for (const re of SEARCH_RE) {
+      const m = re.exec(t)
+      if (!m) continue
+      const q = m.groups.q.trim().replace(/^for /, '')
+      if (NOT_SEARCH.test(q) || /^(?:it|that|this|them|him|her|one|something|anything)$/.test(q) || q.length < 3) return null
+      return tag('web-search', [{ name: 'web_search', args: { query: asSaid(raw, q) }, answer: true }])
+    }
+  }
+  return null
 }

@@ -309,6 +309,9 @@ const round = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Ma
 
 function toolCtx () {
   return {
+    // Which rule family answered (core/intent.mjs), or none: one line, no content.
+    onRoute: (id) => console.log(`ROUTE ${id}`),
+    routeOff: String(process.env.JARVIS_ROUTE_OFF || '').split(',').map((x) => x.trim()).filter(Boolean),
     mock: settings.testData,
     location: settings.testData ? { lat: mock.LOCATION.lat, lon: mock.LOCATION.lon } : mem.location,
     place: null,

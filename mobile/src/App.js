@@ -641,7 +641,7 @@ export default function App () {
   const cleared = useRef(0)
   // The send waiting for a yes (the card's buttons, or "yes, send it" said or typed, as on the Mac).
   const pendingRef = useRef(null)
-  const ctx = useRef({ router: 'all', tools: toolsNow(), me: mailBox.conf?.address || null, write: null, answer: getState('phone.writer', false) ? phoneAnswer : null, thinkBudget: THINK, thinkAfter: THINK_AFTER, directIntents: DIRECT, promptDay: PROMPT_DAY, onPrefixReady: (ready) => setState('prefix.ready', { ...ready }), compactTools: Platform.OS === 'android', friends: getState('friends.names', []), dialect: 'qwen35', cache: { ready: {} }, trace: (line) => log(`TRACE ${line}`) })
+  const ctx = useRef({ router: 'all', tools: toolsNow(), me: mailBox.conf?.address || null, write: null, answer: getState('phone.writer', false) ? phoneAnswer : null, thinkBudget: THINK, thinkAfter: THINK_AFTER, directIntents: DIRECT, promptDay: PROMPT_DAY, onPrefixReady: (ready) => setState('prefix.ready', { ...ready }), compactTools: Platform.OS === 'android', friends: getState('friends.names', []), dialect: 'qwen35', cache: { ready: {} }, trace: (line) => log(`TRACE ${line}`), onRoute: (id) => log(`ROUTE ${id}`), routeOff: ROUTE_OFF })
   const voiceLang = useRef('en')
   const recorder = useAudioRecorder(RECORDING)
   const scroller = useRef(null)
@@ -1866,6 +1866,9 @@ export default function App () {
   )
 }
 
+// Routing rule families turned off without a build (core/intent.mjs ids): setState('route.off', [...])
+// or the launch argument --route-off=<id,...> (this launch only, for before/after measures).
+const ROUTE_OFF = (() => { const a = arg('route-off', null); if (a != null) return a.split(',').map((x) => x.trim()).filter(Boolean); const s = getState('route.off', []); return Array.isArray(s) ? s.map(String) : [] })()
 // Settings: one job per tab, the same four on both phones.
 const SETTINGS_TABS = [['setup', 'Setup'], ['models', 'Models'], ['friends', 'Friends'], ['wallet', 'Wallet']]
 // What opens the wallet's key on this phone (the vault asks for it on every read).
