@@ -162,31 +162,44 @@ export function watchIncoming (address, onSeen, { ms = 5 * 60e3, every = 3000 } 
   return () => { stopped = true; clearTimeout(t) }
 }
 /**
- * A friend's Jarvis said it sent `amount` test USD₮ (core/friends.mjs payment_sent, `hash` a UserOperation
- * hash, or a transaction hash). Checked on the chain, never taken on the friend's word: the bundler
- * (Candide, keyless) only turns the UserOperation hash into a transaction hash; the Sepolia receipt must
- * then show status 1 and a Transfer of exactly that amount of the USD₮ token to `address`. Every 3 s for
- * 5 minutes; onDone({ ok, tx }) once (ok false: failed, another amount or recipient, or not seen).
+ * A friend's Jarvis said it sent `amount` test USD₮ from its wallet `from` (core/friends.mjs payment_sent,
+ * `hash` a UserOperation hash). Checked on the chain, never taken on the friend's word, and tied to that
+ * friend, that notice and now:
+ *  - the bundler's receipt for that UserOperation: success, sent by `from`, and among its own logs a
+ *    Transfer of exactly that amount of the USD₮ token from `from` to `address`;
+ *  - the Sepolia receipt of its transaction: status 1, the same Transfer, a block less than 24 hours old;
+ *  - neither the UserOperation nor that transfer counted before (`credited`, kept by the app).
+ * Every 3 s for 5 minutes; onDone({ ok, tx, why }) once.
  */
-export function checkPayment ({ hash, amount }, address, onDone, { ms = 5 * 60e3, every = 3000 } = {}) {
+export function checkPayment ({ hash, amount, from }, address, onDone, { ms = 5 * 60e3, every = 3000, credited = () => false } = {}) {
   let stopped = false; let t = null
   const end = Date.now() + ms
   const want = toUnits(String(amount), USDT.decimals)
-  const me = '0x' + String(address).slice(2).toLowerCase().padStart(64, '0')
+  const pad = (a) => '0x' + String(a).slice(2).toLowerCase().padStart(64, '0')
+  const me = pad(address); const them = pad(from)
   const big = (x) => { try { return BigInt(x) } catch { return -1n } }
+  const isPay = (l) => String(l?.address || '').toLowerCase() === USDT.address && l.topics?.[0] === TRANSFER && String(l.topics?.[1] || '').toLowerCase() === them && String(l.topics?.[2] || '').toLowerCase() === me && big(l.data) === want
   const finish = (r) => { if (stopped) return; stopped = true; clearTimeout(t); onDone(r) }
   const tick = async () => {
     if (stopped) return
     try {
       const op = await bundler('eth_getUserOperationReceipt', [hash]).catch(() => null)
-      const tx = /^0x[0-9a-fA-F]{64}$/.test(String(op?.receipt?.transactionHash || '')) ? op.receipt.transactionHash : null
-      const rcpt = await sepoliaRpc('eth_getTransactionReceipt', [tx || hash]).catch(() => null)
-      if (rcpt) {
-        const ok = rcpt.status === '0x1' && want != null && (rcpt.logs || []).some((l) => String(l.address || '').toLowerCase() === USDT.address && l.topics?.[0] === TRANSFER && String(l.topics?.[2] || '').toLowerCase() === me && big(l.data) === want)
-        return finish({ ok, tx: rcpt.transactionHash })
+      if (op) {
+        const tx = String(op.receipt?.transactionHash || '')
+        if (!/^0x[0-9a-fA-F]{64}$/.test(tx)) return finish({ ok: false, why: 'no transaction' })
+        if (op.success !== true) return finish({ ok: false, tx, why: 'failed' })
+        if (String(op.sender || '').toLowerCase() !== String(from).toLowerCase()) return finish({ ok: false, tx, why: 'another sender' })
+        if (!(op.logs || []).some(isPay)) return finish({ ok: false, tx, why: 'another amount or recipient' })
+        if (credited(hash, tx)) return finish({ ok: false, tx, why: 'already counted' })
+        const rcpt = await sepoliaRpc('eth_getTransactionReceipt', [tx])
+        if (!rcpt) throw new Error('not yet') // the bundler saw it first: try again
+        if (rcpt.status !== '0x1' || !(rcpt.logs || []).some(isPay)) return finish({ ok: false, tx, why: 'not on chain' })
+        const block = await sepoliaRpc('eth_getBlockByNumber', [rcpt.blockNumber, false])
+        if (!block || Date.now() / 1000 - Number(BigInt(block.timestamp)) > 24 * 3600) return finish({ ok: false, tx, why: 'too old' })
+        return finish({ ok: true, tx })
       }
     } catch {}
-    if (Date.now() < end) t = setTimeout(tick, every); else finish({ ok: false, timeout: true })
+    if (Date.now() < end) t = setTimeout(tick, every); else finish({ ok: false, why: 'not seen' })
   }
   tick()
   return () => { stopped = true; clearTimeout(t) }

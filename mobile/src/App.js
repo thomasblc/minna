@@ -567,6 +567,8 @@ export default function App () {
   async function tellPayment (n) {
     const r = await friendsBox.ask(n.friend, 'payment_sent', n.payload, 8000).catch(() => null)
     if (r?.answer === 'delivered') { log('WALLET friend told'); return true }
+    // Refused (too many, no card there): not retried. Unreachable: kept for when they are back.
+    if (r?.answer === 'refused') return false
     if (!payQueue.current.some((x) => x.payload.hash === n.payload.hash)) payQueue.current.push(n)
     log('WALLET friend not told yet: kept for when it is back online')
     return false
@@ -580,30 +582,34 @@ export default function App () {
       for (const n of [...payQueue.current]) {
         if (!online.has(n.friend)) continue
         const r = await friendsBox.ask(n.friend, 'payment_sent', n.payload, 8000).catch(() => null)
-        if (r?.answer === 'delivered') { payQueue.current = payQueue.current.filter((x) => x !== n); log('WALLET friend told (back online)'); add({ k: 'note', text: `${n.friend}'s Jarvis was told about the ${n.payload.amount} USD₮.` }) }
+        if (r?.answer === 'delivered' || r?.answer === 'refused') payQueue.current = payQueue.current.filter((x) => x !== n)
+        if (r?.answer === 'delivered') { log('WALLET friend told (back online)'); add({ k: 'note', text: `${n.friend}'s Jarvis was told about the ${n.payload.amount} USD₮.` }) }
       }
     } finally { retrying.current = false }
   }
   // A friend's Jarvis says it sent test USD₮ here: a card at once ("checking"), "received" only when the
-  // chain shows that transfer to this wallet (toolbox checkPayment). At most 3 checks at a time per friend.
+  // chain shows that transfer from the friend's wallet to this one (toolbox checkPayment). One check at a
+  // time per friend. A payment counted once is never counted again (kept across restarts, last 200).
+  const credited = (hash, tx) => { const c = getState('wallet.credited', []); return Array.isArray(c) && (c.includes(String(hash).toLowerCase()) || c.includes(String(tx).toLowerCase())) }
+  const credit = (hash, tx) => { const c = getState('wallet.credited', []); setState('wallet.credited', [...(Array.isArray(c) ? c : []), String(hash).toLowerCase(), String(tx).toLowerCase()].slice(-200)) }
   const payChecks = useRef(new Map()) // hash -> friend key, while checking
   const paidTx = useRef(new Set()) // transactions already said as received (the log watch stays quiet)
   function onPayments (list) {
     const address = getState('wallet.address', null)
     for (const p of list) {
-      if (payChecks.current.has(p.hash) || [...payChecks.current.values()].filter((k) => k === p.publicKey).length >= 3) continue
+      if (payChecks.current.has(p.hash) || [...payChecks.current.values()].includes(p.publicKey)) continue
       const from = String(p.from || 'A friend').slice(0, 40)
       log('WALLET payment notice received')
       if (!address) { add({ k: 'note', text: `${from}'s Jarvis says it sent you test USD₮, but this phone has no wallet.` }); continue }
       payChecks.current.set(p.hash, p.publicKey)
       const t0 = Date.now()
-      add({ k: 'payment', hash: p.hash, from, amount: p.amount, state: 'checking', url: `https://jiffyscan.xyz/userOpHash/${p.hash}?network=sepolia` })
-      checkPayment(p, address, ({ ok, tx }) => {
+      add({ k: 'payment', hash: p.hash, from, wallet: p.wallet, amount: p.amount, state: 'checking', url: `https://jiffyscan.xyz/userOpHash/${p.hash}?network=sepolia` })
+      checkPayment({ hash: p.hash, amount: p.amount, from: p.wallet }, address, ({ ok, tx, why }) => {
         payChecks.current.delete(p.hash)
-        log(`WALLET payment ${ok ? 'received' : 'not received'} after ${Date.now() - t0} ms`)
-        if (ok && tx) { paidTx.current.add(tx); stopWatch.current?.() }
-        setItems((xs) => xs.map((x) => (x.k === 'payment' && x.hash === p.hash ? { ...x, state: ok ? 'received' : 'not', url: tx ? `https://sepolia.etherscan.io/tx/${tx}` : x.url } : x)))
-      })
+        log(`WALLET payment ${ok ? 'received' : `not received (${why})`} after ${Date.now() - t0} ms`)
+        if (ok && tx) { credit(p.hash, tx); paidTx.current.add(String(tx).toLowerCase()) }
+        setItems((xs) => xs.map((x) => (x.k === 'payment' && x.hash === p.hash ? { ...x, state: ok ? 'received' : why === 'already counted' ? 'counted' : 'not', url: tx ? `https://sepolia.etherscan.io/tx/${tx}` : x.url } : x)))
+      }, { credited })
     }
   }
   useEffect(() => { friendsBox.onPayment = onPayments }, [])
@@ -619,7 +625,7 @@ export default function App () {
       // One watch at a time: a second share replaces the first, so one transfer is said once.
       stopWatch.current?.()
       stopWatch.current = watchIncoming(it.value, ({ amount, tx }) => {
-        if (paidTx.current.has(tx)) return // already said by the payment card
+        if (paidTx.current.has(String(tx).toLowerCase())) return // already said by the payment card
         log(`WALLET received after share, ${Date.now() - t0} ms`)
         add({ k: 'note', text: `${it.from} sent you ${amount} test USD₮. Open the transaction.`, url: `https://sepolia.etherscan.io/tx/${tx}` })
       })
@@ -1081,7 +1087,7 @@ export default function App () {
       // Paid to a friend: their Jarvis is told (the hash and the amount only), now or when it is back
       // online (24 hours, kept in memory: lost if this app restarts).
       if (a.toName && /^0x[0-9a-fA-F]{64}$/.test(String(r.hash || ''))) {
-        const told = await tellPayment({ friend: a.toName, payload: { hash: r.hash, amount: a.amount, token: 'usdt', net: 'sepolia' }, until: Date.now() + 24 * 3600e3 })
+        const told = await tellPayment({ friend: a.toName, payload: { hash: r.hash, amount: a.amount, from: getState('wallet.address', ''), token: 'usdt', net: 'sepolia' }, until: Date.now() + 24 * 3600e3 })
         add({ k: 'note', text: told ? `Sent. ${a.toName}'s Jarvis was told.` : `Sent. ${a.toName}'s Jarvis will be told when it is back online.` })
       }
       return 'sent'
@@ -2058,11 +2064,12 @@ function SendCard ({ a, done, onConfirm }) {
 
 // A friend's payment: what their Jarvis said, then what the chain shows. Never "received" on their word.
 function PaymentCard ({ it }) {
-  const line = { checking: 'Checking on chain', received: 'Received', not: 'Not received' }[it.state] || it.state
+  const line = { checking: 'Checking on chain', received: 'Received', not: 'Not received', counted: 'Already counted before' }[it.state] || it.state
   return (
     <View style={[s.card, s.sendCard]} accessibilityRole="summary" accessibilityLabel={`${it.from} sent you ${it.amount} USD₮, ${line}`}>
       <View style={s.sendHead}><Text style={s.sendApp}>Wallet</Text><Text style={s.sendTo} numberOfLines={1}>Sepolia test network</Text></View>
       <Text style={s.eSubject}>{it.from} sent you {it.amount} USD₮</Text>
+      {it.wallet ? <Text style={s.muted} selectable>From {it.wallet}</Text> : null}
       <Text style={[s.muted, it.state === 'received' && { color: C.acc }, it.state === 'not' && { color: C.bad }]}>{line}</Text>
       {it.url ? <Pressable accessibilityRole="link" onPress={() => Linking.openURL(it.url)}><Text style={[s.muted, { textDecorationLine: 'underline' }]}>{it.state === 'received' ? 'Open the transaction' : 'Open the operation'}</Text></Pressable> : null}
     </View>

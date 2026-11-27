@@ -133,7 +133,9 @@ const proofOf = (secretHex, pkHex) => crypto.createHmac('sha256', Buffer.from(se
 export const validPayment = (p) => {
   const hash = typeof p?.hash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(p.hash) ? p.hash : null
   const amount = typeof p?.amount === 'string' && /^\d{1,4}(?:\.\d{1,6})?$/.test(p.amount) && Number(p.amount) > 0 && Number(p.amount) <= 1000 ? p.amount : null
-  return hash && amount && p.token === 'usdt' && p.net === 'sepolia' ? { hash, amount, token: 'usdt', net: 'sepolia' } : null
+  // from: the sender's own wallet address; the receiving phone checks the payment came from it.
+  const from = validWallet(p?.from)
+  return hash && amount && from && p.token === 'usdt' && p.net === 'sepolia' ? { hash, amount, from, token: 'usdt', net: 'sepolia' } : null
 }
 export function createFriends ({ name, store, deps, onPayment = /** @type {((p: object) => void) | null} */ (null), onNote = /** @type {(n: object) => void} */ (() => {}), onLog = /** @type {(e: object) => void} */ (() => {}), onAsked = /** @type {(a: object) => void} */ (() => {}), onContactRequest = /** @type {((r: object) => void) | null} */ (null), busy = /** @type {(when: string) => string[]} */ (() => []) }) {
   crypto = deps.crypto
@@ -412,7 +414,8 @@ export function createFriends ({ name, store, deps, onPayment = /** @type {((p: 
       const n = (payTimes.get(pk) || []).filter((x) => now() - x < 60e3)
       if (!p || !onPayment || n.length >= PAY_MAX) { send({ type: 'answer', id: msg.id, intent: 'payment_sent', answer: 'refused' }); return }
       payTimes.set(pk, [...n, now()])
-      onPayment({ from: friendName(pk), publicKey: pk, ...p })
+      // from: this phone's own name for the friend; wallet: the address the payment must come from.
+      onPayment({ hash: p.hash, amount: p.amount, token: p.token, net: p.net, wallet: p.from, from: friendName(pk), publicKey: pk })
       send({ type: 'answer', id: msg.id, intent: 'payment_sent', answer: 'delivered' })
     } else if (msg.type === 'ask' && msg.intent === 'note') {
       onNote({ from: friendName(pk), text: String(msg.text || '').slice(0, 500) })
