@@ -101,10 +101,14 @@ Settings > Reset key comes after a warning. Connections from keys that are not f
 An invite opens the firewall only until it is used, for 10 minutes at most, or until the worker
 stops. A stranger must prove an open invite within 5 s or is cut, with at most 4 strangers at once
 and small buffers. Remove friend (phone Settings; on the Mac only the API, no button yet) drops the key at once: it is refused until a
-new invite. Four ask types only: `free_busy`, `free_slots` (up to 2 free hours, 9 to 18, times
-only, never titles), `contact_request` (email only: the asked phone shows a Share card that expires
-after 2 minutes, at most one open per friend, 60 s cooldown; only a validated address comes back)
-and `note`. A friend may ask at most 10 times a minute and is cut past 30. Each side's chat shows
+new invite. Add friend needs a name typed by the user, so a peer cannot take a recipient's name.
+Five ask types only: `free_busy`, `free_slots` (up to 2 free hours, 9 to 18, times only, never
+titles), `contact_request` (email only), `wallet_address` (this phone's own wallet address only) and
+`note`. For `contact_request` and `wallet_address` the asked phone shows a Share card: nothing
+leaves without the tap, the card expires after 2 minutes, at most one is open per friend (shared by
+both types), and a 60 s cooldown follows an answer. Only a validated email or 0x address comes back,
+checked on both sides; a phone with no wallet answers "none" at once. An answer settles only the
+request sent to that friend's verified key. A friend may ask at most 10 times a minute and is cut past 30. Each side's chat shows
 what a friend asked and what was shared. Free text that answers "when" passes a
 word allowlist, so a code read from an SMS cannot leave. Checked on the iPhone 13 and the Seeker
 (2026-11-26): after a remove, asks and notes fail; re-pair works; an unused invite closes after
@@ -114,6 +118,13 @@ word allowlist, so a code read from an SMS cannot leave. Checked on the iPhone 1
 authentication required, opened by BiometricPrompt with a CryptoObject. Test sends are capped at
 1,000 USD₮. The network fee shown on the card is the maximum the send may spend, and a send without
 an approved fee is refused. The model proposes, the user confirms with a biometric.
+A send to a friend by name: the name must be in the user's words of this request and match one
+friend (full name, or a first name only one friend has); amount, balance and fee are checked, then
+the friend's phone is asked for its address every time (no cache). The address never comes from
+content (mail, SMS, web), and a named friend wins over a 0x address from an earlier request. The card
+shows the friend's name and the full address and is sealed with both. The receiving phone says
+"X sent you N USD₮" only after a non-zero Transfer to its own address is read on chain
+(`eth_getLogs`, 5 minutes), with the transaction link.
 
 **Supply chain.** Beta wallet packages pinned to exact versions. gitleaks 8.30.1 over the git history
 of this repository: 0 findings (2026-11-26). Android backups off (`allowBackup: false`). Android
@@ -133,7 +144,7 @@ Everything runs on the device unless listed here.
 | ethereum-sepolia-rpc.publicnode.com | wallet address, signed transactions | wallet balance, testnet sends |
 | api.candide.dev (public bundler and paymaster) | signed user operations | gasless testnet sends (fees in USD₮) |
 | user's mail provider (IMAP/SMTP) | mail credentials, mail | read_emails (inbox, and the Sent box found by IMAP special-use \Sent only when the user asks what they sent), send_email |
-| Hyperswarm DHT and friends' devices | device public key, `free_busy`, `note` | friend features |
+| Hyperswarm DHT and friends' devices | device public key, the five ask types and their answers (busy or free, up to 2 free slots, an email or a wallet address after a tap, a note) | friend features |
 | Messages, WhatsApp, Maps (on device) | the confirmed message, the route | sends, directions |
 
 The model never supplies a URL: web tools call fixed hosts with a query.
@@ -183,7 +194,9 @@ Planned in phase 1 or 2:
   the Seeker was freshly installed.
 - **Model swap between check and load** by a same-user attacker. Accepted for the prototype.
 - **Play policy.** SMS permissions and the Accessibility send need a decision per distribution channel.
-- **P2P.** A rotated or lost key stays trusted by each friend until that friend removes it. The
+- **P2P.** "X sent you" names the last friend the address was shared with, not the sender read on
+  chain (the amount and the transfer are checked on chain, the name is not).
+  A rotated or lost key stays trusted by each friend until that friend removes it. The
   stranger cut-off is covered by unit tests only, not yet seen on a device. A steady flood of fresh
   keys can delay a pairing until the invite expires (no ban). Refused keys stay in Hyperswarm's peer
   map for the session. Removing a friend also closes invites sent to other people. If the inviter's
