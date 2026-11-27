@@ -28,7 +28,7 @@ import { lookup as mailLookup } from '../../core/mail/account.mjs' // pure JS: p
 import { secureScreen, vaultStatus, vaultStore, vaultOpen, vaultDrop, memory, launchArgs, log, getState, setState, sendSms, takeAssist, onAssist, insets, externalDir, sendWhatsApp, senderReady, openSenderSettings, notificationAccess, openNotificationAccess, testCalendar, calendars, calCreate, calEvent, calUpdate, calCancel, calEvents, contactSave, contactRead, contactDelete, calAccess, clearLog, p2pIdentityLoad, p2pIdentitySave, writeTestFile, deleteTestFile } from 'jarvis-native'
 import { Directory, Paths } from 'expo-file-system'
 import { FEATURES, PROFILE, load, unload, use, prepare, setStandby, onDemand, onChange, getStatus, modelId, setEnabled, enabled, recoverFromCrash, loadedBrainFile } from './features'
-import { walletBalances, createPhoneToolbox, locateQuietly, forgetContacts } from './toolbox'
+import { walletBalances, watchIncoming, createPhoneToolbox, locateQuietly, forgetContacts } from './toolbox'
 import { debugLogSwitch, contentOn, hide } from './logcontent'
 import * as bare from 'jarvis-bare'
 import * as SecureStore from 'expo-secure-store'
@@ -367,7 +367,7 @@ const friendsBox = {
   async accept (code, name) { await this.start(); return (await bare.friendsAccept(code, name)).friend },
   async remove (publicKey) { await this.start(); return (await bare.friendsRemove(publicKey)).removed },
   async rename (publicKey, name) { await this.start(); return (await bare.friendsRename(publicKey, name)).name },
-  async respondContact (requestId, email) { return (await bare.friendsRespondContact(requestId, email)).shared }
+  async respondContact (requestId, value, none = false) { return (await bare.friendsRespondContact(requestId, value, none)).shared }
 }
 
 // The writer role on a phone (getState('phone.writer')): after a plain look-up, BotPsy itself
@@ -540,11 +540,20 @@ export default function App () {
     ctx.current.onStatus = (text, keep = false) => add({ k: 'note', ...(keep ? {} : { status: true }), text: String(text).slice(0, 120) })
     friendsBox.onContactRequest = (reqs) => {
       for (const r of reqs) {
+        // A friend wants to send USD₮: this phone's own wallet address only, never one typed or read.
+        if (r.field === 'wallet') {
+          const address = getState('wallet.address', null)
+          log('FRIENDS wallet address request received')
+          // No wallet here: the friend hears so at once, no card to dismiss.
+          if (!address) { friendsBox.respondContact(r.requestId, null, true).catch(() => {}); continue }
+          add({ k: 'share', field: 'wallet', requestId: r.requestId, from: String(r.from || 'A friend').slice(0, 40), value: address, expiresAt: r.expiresAt })
+          continue
+        }
         const email = myEmail()
         log('FRIENDS contact request received')
         // No address to share on this phone: declined at once, no card to dismiss.
         if (!email) { friendsBox.respondContact(r.requestId, null).catch(() => {}); continue }
-        add({ k: 'share', requestId: r.requestId, from: String(r.from || 'A friend').slice(0, 40), email, expiresAt: r.expiresAt })
+        add({ k: 'share', requestId: r.requestId, from: String(r.from || 'A friend').slice(0, 40), email, value: email, expiresAt: r.expiresAt })
       }
     }
   }, [])
@@ -552,9 +561,18 @@ export default function App () {
   const myEmail = () => mailBox.conf?.address || getState('me.email', null)
   async function answerShare (it, share) {
     setItems((xs) => xs.map((x) => (x === it ? { ...x, done: share ? 'shared' : 'kept' } : x)))
-    const ok = await friendsBox.respondContact(it.requestId, share ? it.email : null).catch(() => false)
-    log(`FRIENDS contact request ${share ? (ok ? 'shared' : 'expired') : 'declined'}`)
+    const ok = await friendsBox.respondContact(it.requestId, share ? it.value : null).catch(() => false)
+    log(`FRIENDS ${it.field === 'wallet' ? 'wallet address' : 'contact'} request ${share ? (ok ? 'shared' : 'expired') : 'declined'}`)
     if (share && !ok) setItems((xs) => xs.map((x) => (x.requestId === it.requestId ? { ...x, done: 'expired' } : x)))
+    // Shared with a friend who wants to send USD₮: what arrives is read on the chain (5 minutes), and
+    // only then said, with the transaction. Never on the friend's word.
+    if (share && ok && it.field === 'wallet') {
+      const t0 = Date.now()
+      watchIncoming(it.value, ({ amount, tx }) => {
+        log(`WALLET received after share, ${Date.now() - t0} ms`)
+        add({ k: 'note', text: `${it.from} sent you ${amount} test USD₮. Open the transaction.`, url: `https://sepolia.etherscan.io/tx/${tx}` })
+      })
+    }
   }
   useEffect(() => { friendsBox.onNotes = (notes) => { for (const n of notes) { add({ k: 'note', text: `${n.from}'s Jarvis: ${n.text}` }); log(`FRIENDS note received (${hide(n.text)})`) } } }, [])
   // The user names the friend (when inviting, or when adding a code): the other Jarvis never
@@ -996,7 +1014,7 @@ export default function App () {
   // lock, for this one send; the worker checks the address, amount and fee cap again, then signs.
   // Test network only. Nothing about the wallet goes to the log beyond what happened.
   async function deliverPayment (a) {
-    const v = await vaultOpen(`Send ${a.amount} test ${a.asset}`, `To ${a.to}, ${a.net}. Network fee at most ${a.fee}, paid in USD₮.`).catch((e) => ({ error: String(e?.message || e) }))
+    const v = await vaultOpen(`Send ${a.amount} test ${a.asset}`, `To ${a.toName ? `${a.toName}, ` : ''}${a.to}, ${a.net}. Network fee at most ${a.fee}, paid in USD₮.`).catch((e) => ({ error: String(e?.message || e) }))
     if (!v?.secret) {
       log(`WALLET not sent: ${v?.error === 'cancelled' ? 'cancelled' : 'vault error'}`)
       add({ k: 'note', text: v?.error === 'cancelled' ? 'Not sent: you cancelled.' : `Not sent: ${v?.error || 'the wallet did not open'}.` })
@@ -1005,8 +1023,9 @@ export default function App () {
     try {
       await startBare()
       // A send that has not answered in 90 s may still go through: say so, never "not sent".
+      const tSend = Date.now()
       const r = await Promise.race([bare.walletSendToken(v.secret, a.token, a.to, a.units, a.maxFee), new Promise((resolve, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 90000))])
-      log('WALLET sent')
+      log(`WALLET sent in ${Date.now() - tSend} ms${a.toName ? ' to a friend' : ''}`)
       add({ k: 'note', text: `Sent ${a.amount} test ${a.asset}, fee paid in USD₮. Open the transaction.`, url: `https://jiffyscan.xyz/userOpHash/${r.hash}?network=sepolia` })
       return 'sent'
     } catch (e) {
@@ -1933,7 +1952,8 @@ function SendCard ({ a, done, onConfirm }) {
           <Text style={s.sendTo} numberOfLines={1}>{a.net}</Text>
         </View>
         <Text style={s.eSubject}>{a.amount} {a.asset}</Text>
-        <Text style={s.eBody} selectable>To {a.to}</Text>
+        {a.toName ? <Text style={s.rowTitle}>To {a.toName}</Text> : null}
+        <Text style={s.eBody} selectable>{a.toName ? a.to : `To ${a.to}`}</Text>
         {a.warn ? <Text style={[s.muted, { color: C.bad }]}>{a.warn}</Text> : null}
         {a.first ? <Text style={s.muted}>This first payment also turns on fees in USD₮ for this address (EIP-7702).</Text> : null}
         <Text style={s.muted}>Network fee at most {a.fee}, paid in USD₮. Your {UNLOCK} confirms.</Text>
@@ -1978,13 +1998,25 @@ function SendCard ({ a, done, onConfirm }) {
 
 function ShareCard ({ it, onShare }) {
   return (
-    <View style={[s.card, s.sendCard]} accessibilityRole="summary" accessibilityLabel={`${it.from} asks for your email`}>
+    <View style={[s.card, s.sendCard]} accessibilityRole="summary" accessibilityLabel={it.field === 'wallet' ? `${it.from} asks for your wallet address` : `${it.from} asks for your email`}>
       <View style={s.sendHead}><Text style={s.sendApp}>P2P</Text><Text style={s.sendTo} numberOfLines={1}>{it.from}</Text></View>
-      <Text style={s.eSubject}>{it.email ? `Share ${it.email}?` : 'No email to share'}</Text>
-      <Text style={s.muted}>For a calendar invite from {it.from}.</Text>
+      {it.field === 'wallet'
+        ? (
+          <>
+            <Text style={s.eSubject}>Share your wallet address?</Text>
+            <Text style={s.muted}>{it.from} wants to send you USD₮.</Text>
+            <Text style={s.eBody} selectable>{it.value}</Text>
+          </>
+          )
+        : (
+          <>
+            <Text style={s.eSubject}>{it.email ? `Share ${it.email}?` : 'No email to share'}</Text>
+            <Text style={s.muted}>For a calendar invite from {it.from}.</Text>
+          </>
+          )}
       {it.done
         ? <Text style={[s.muted, it.done === 'shared' && { color: C.acc }]}>{{ shared: 'Shared', kept: 'Not shared', expired: 'Expired' }[it.done]}</Text>
-        : it.email
+        : it.value
           ? (
             <View style={s.confirm}>
               <Pressable accessibilityRole="button" style={({ pressed }) => [s.cNo, pressed && s.btnSmallOn]} onPress={() => onShare(it, false)}><Text style={s.btnGhostText}>Don't share</Text></Pressable>

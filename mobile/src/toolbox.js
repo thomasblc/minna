@@ -136,6 +136,30 @@ function tokenOf (asset) {
   if (/^(btc|bitcoin|sats?)$/.test(a)) return 'Bitcoin'
   return 'other'
 }
+// ERC-20 Transfer(address,address,uint256).
+const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
+/**
+ * After this user shared the wallet address with a friend: the USD₮ that reach it, read on the chain
+ * (Transfer logs to this address), never on the friend's word. Polls every 8 s for `ms`; calls
+ * onSeen({ amount, tx }) for the first new transfer, then stops. Returns stop().
+ */
+export function watchIncoming (address, onSeen, { ms = 5 * 60e3, every = 8000 } = {}) {
+  let stopped = false; let from = null; let t = null
+  const end = Date.now() + ms
+  const me = '0x' + address.slice(2).toLowerCase().padStart(64, '0')
+  const tick = async () => {
+    if (stopped) return
+    try {
+      if (from == null) from = Math.max(0, Number(BigInt(await sepoliaRpc('eth_blockNumber', []))) - 2)
+      const logs = await sepoliaRpc('eth_getLogs', [{ address: USDT.address, topics: [TRANSFER, null, me], fromBlock: '0x' + from.toString(16), toBlock: 'latest' }])
+      const got = (Array.isArray(logs) ? logs : []).find((l) => !l.removed && String(l.topics?.[2] || '').toLowerCase() === me)
+      if (got) { stopped = true; onSeen({ amount: unitText(BigInt(got.data), USDT.decimals), tx: got.transactionHash }); return }
+    } catch {}
+    if (Date.now() < end) t = setTimeout(tick, every); else stopped = true
+  }
+  tick()
+  return () => { stopped = true; clearTimeout(t) }
+}
 /** The wallet screen: what the wallet holds, as text. { usdt: '12.5', eth: '0.049', at } or throws. */
 export async function walletBalances (address) {
   const u = await tokenBalance(USDT.address, address)
@@ -254,6 +278,19 @@ function birthdayValue (said) {
 /** `mail`: { connected(), read(query) } from the app (the client runs in the Bare worker). */
 /** `friends`: { ask(friend, intent, payload) } from the app (the swarm runs in the Bare worker). */
 export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
+  // A payment's recipient given as a friend's name: that friend's name (exact, or a first name only one
+  // friend has), and only when the user's own words now say it. Null otherwise.
+  async function friendTo (to, heard) {
+    const q = String(to || '').trim().toLowerCase().replace(/^my\s+(friend\s+)?/, '')
+    if (!q || /0x|@/.test(q) || !friends?.list) return null
+    const l = (await friends.list().catch(() => null))?.friends || []
+    const exact = l.filter((f) => String(f.name).toLowerCase() === q)
+    const first = l.filter((f) => String(f.name).toLowerCase().split(' ')[0] === q)
+    const f = exact.length === 1 ? exact[0] : first.length === 1 ? first[0] : null
+    if (!f) return null
+    const esc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return new RegExp(`(^|[^\\p{L}])${esc}($|[^\\p{L}])`, 'iu').test(String(heard || '')) ? f.name : null
+  }
   const one = async (name) => {
     const found = matchContacts(name, await contacts())
     if (!found.length) return { none: `No contact named "${name}" in the address book.` }
@@ -699,11 +736,15 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       if (tm.length) return no(await tetherMe(tm[0]))
       const said = [...new Set(words.match(/(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g) || [])]
         .filter((a, i, all) => all.findIndex((b) => b.toLowerCase() === a.toLowerCase()) === i)
-      const addr = said.find((a) => a.toLowerCase() === String(to || '').trim().toLowerCase()) || (said.length === 1 ? said[0] : null)
-      if (!addr) return no(said.length > 1 ? 'Which address? You gave more than one.' : 'Paste the full address, 0x followed by 40 characters, or a name@tether.me address, and say the amount again.')
+      let addr = said.find((a) => a.toLowerCase() === String(to || '').trim().toLowerCase()) || (said.length === 1 ? said[0] : null)
+      // A friend with their own Jarvis, named in the user's own words now: their phone shares its wallet
+      // address over P2P for this send, after a tap there. Asked each time, never kept, never read from
+      // a message, an email or a page.
+      const friend = !said.length ? await friendTo(to, now) : null
+      if (!addr && !friend) return no(said.length > 1 ? 'Which address? You gave more than one.' : 'Paste the full address, 0x followed by 40 characters, or a name@tether.me address, and say the amount again.')
       const units = toUnits(amount, USDT.decimals)
       if (units == null || units <= 0n) return no('How many USD₮?')
-      if (!saidAmounts(words.split(addr).join(' ').replace(/0x[0-9a-fA-F]+/g, ' '), USDT.decimals).some((w) => w === units)) return no('How many USD₮ should I send? Say the amount.')
+      if (!saidAmounts((addr ? words.split(addr).join(' ') : words).replace(/0x[0-9a-fA-F]+/g, ' '), USDT.decimals).some((w) => w === units)) return no('How many USD₮ should I send? Say the amount.')
       if (units > USDT.max) return no('Test sends are capped at 1,000 USD₮.')
       // No gas token, as in Tether Wallet: the network fee is paid in USD₮ (EIP-7702 + a paymaster, see
       // the worker). Its highest value: up to 1,000,000 gas (the first send also activates the account)
@@ -719,14 +760,31 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       // to a smart account, for good). Said on the card, once.
       const first = (await sepoliaRpc('eth_getCode', [from, 'latest']).catch(() => '0x')) === '0x'
       if (have < units + maxFee) return no(`Not enough USD₮ for this amount and the network fee: the wallet holds ${unitText(have, USDT.decimals)} test USD₮.`)
+      // The friend's phone is asked only now (the amount and the balance are fine): a Share card there,
+      // 2 minutes. Only a checked 0x address comes back.
+      if (friend) {
+        ctx?.onStatus?.(`Waiting for ${friend} to share a wallet address`)
+        const tAsk = Date.now()
+        const r = await friends.ask(friend, 'wallet_address', {}, 125000).catch(() => ({ error: 'not reachable' }))
+        log(`WALLET friend address ${r?.address ? 'shared' : r?.none ? 'none' : 'not shared'} after ${Date.now() - tAsk} ms`)
+        if (r?.none) { ctx?.onStatus?.(`${friend} has no wallet on Jarvis`, true); return no(`${friend} has no wallet on Jarvis.`) }
+        if (!r?.address) {
+          const why = r?.error ? (/wait a minute/.test(r.error) ? `${friend}'s Jarvis asked to wait a minute.` : `${friend}'s Jarvis is not reachable right now.`) : `${friend} did not share a wallet address.`
+          ctx?.onStatus?.(why.replace(/\.$/, ''), true)
+          return no(why)
+        }
+        if (r.address.toLowerCase() === from.toLowerCase()) return no("That is this wallet's own address.")
+        ctx?.onStatus?.(`${friend} shared a wallet address`, true)
+        addr = r.address
+      }
       // Fees change by the minute: never a cap that blocks; a warning when the fee is high, the user decides.
       const feeText = feeUsdt(maxFee)
       const warn = maxFee > 10n ** 6n ? `The network fee is high right now: up to ${feeText} USD₮.` : null
       const amountText = unitText(units, USDT.decimals)
-      const summary = `Send ${amountText} test USD₮ to ${addr.slice(0, 10)}…${addr.slice(-8)}? Network fee at most ${feeText} USD₮, paid in USD₮.${warn ? ' High right now.' : ''}${first ? ' This first payment also turns on fees in USD₮ for this address.' : ''} You confirm with your ${Platform.OS === 'ios' ? 'Face ID' : 'fingerprint'}.`
+      const summary = `Send ${amountText} test USD₮ to ${friend ? `${friend} (${addr})` : `${addr.slice(0, 10)}…${addr.slice(-8)}`}? Network fee at most ${feeText} USD₮, paid in USD₮.${warn ? ' High right now.' : ''}${first ? ' This first payment also turns on fees in USD₮ for this address.' : ''} You confirm with your ${Platform.OS === 'ios' ? 'Face ID' : 'fingerprint'}.`
       return {
         text: `Waiting for the user to confirm: ${amountText} test USD₮.`,
-        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', token: 'usdt', asset: 'USD₮', to: addr, handle: addr, units: String(units), amount: amountText, maxFee: String(maxFee), fee: `${feeText} USD₮`, warn, first, net: 'Sepolia test network', summary }
+        action: { tool: 'send_crypto', app: 'wallet', kind: 'send', token: 'usdt', asset: 'USD₮', to: addr, handle: addr, ...(friend ? { toName: friend } : {}), units: String(units), amount: amountText, maxFee: String(maxFee), fee: `${feeText} USD₮`, warn, first, net: 'Sepolia test network', summary }
       }
     },
 

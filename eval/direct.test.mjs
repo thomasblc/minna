@@ -128,3 +128,21 @@ test('two contacts match a plain look-up: our code asks which one, no model step
   assert.equal(r.reply, 'Which one: Paul Weber or Paul Martin?')
   assert.deepEqual(r.options, ['Paul Weber', 'Paul Martin'])
 })
+
+test('"Send 5 USD₮ to Alex": a friend named exactly is paid through code (the tool asks Alex\'s phone); another name goes to the model', async () => {
+  const ran = []
+  const toolbox = { async run (name, args) { ran.push({ name, args }); return { text: 'Waiting', action: { tool: 'send_crypto', app: 'wallet', summary: 'Send 5 test USD₮ to Alex (0x...)?' } } } }
+  const c = () => ({ ...ctx(), tools: [...TOOLS, 'send_crypto', 'wallet_balance'], friends: ['Alex Martin', 'Sam'] })
+  for (const say of ['Send 5 USD₮ to Alex', 'send 5 usdt to Alex Martin', 'Pay 2.5 dollars to Sam.']) {
+    ran.length = 0
+    const r = await runTurn({ sdk: noModel, modelId: 'x', toolbox, text: say, ctx: c() })
+    assert.equal(r.direct, true, say)
+    assert.equal(ran[0].name, 'send_crypto', say)
+    assert.ok(r.pending, say)
+  }
+  assert.deepEqual(ran[0].args, { to: 'Sam', amount: '2.5', asset: 'USD₮' })
+  // Not a friend (or "my landlord"): the model decides, as before.
+  for (const say of ['Send 5 USDT to my landlord', 'Send 5 USDT to Bob']) {
+    await assert.rejects(runTurn({ sdk: noModel, modelId: 'x', toolbox, text: say, ctx: c() }), /the model was called/, say)
+  }
+})

@@ -94,6 +94,8 @@ export function busyFor (slots, when, now = new Date()) {
 // What may cross: free hours (HH:MM to HH:MM, at most 2) and one email address, after the user taps Share.
 const SLOT_RE = /^\d{2}:\d{2} to \d{2}:\d{2}$/
 const EMAIL_RE = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,24}$/
+/** A wallet address (0x and 40 hex characters), or null. Only that format ever crosses. */
+export const validWallet = (a) => (typeof a === 'string' && /^0x[0-9a-fA-F]{40}$/.test(a) ? a : null)
 export const validEmail = (e) => (typeof e === 'string' && e.length <= 254 && EMAIL_RE.test(e) ? e : null)
 export const validSlots = (x) => (Array.isArray(x) ? x.filter((s) => typeof s === 'string' && SLOT_RE.test(s)).slice(0, 2) : [])
 const pad = (n) => String(n).padStart(2, '0')
@@ -213,15 +215,19 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     askTimes.set(pk, recent)
     return recent.length
   }
-  // The user's answer to a contact request: a valid email (Share) or null (Don't share, or expired).
-  const answerContact = (requestId, email) => {
+  // The user's answer to a share request: the value (Share) or null (Don't share, or expired).
+  // An email for contact_request, a wallet address for wallet_address, each checked here.
+  // none: this phone has nothing to share (no wallet), said at once instead of a silent no.
+  const answerContact = (requestId, value, { none = false } = {}) => {
     const r = contactRequests.get(requestId)
     if (!r) return false
     cancel(r.timer); contactRequests.delete(requestId)
     lastContact.set(r.pk, now())
-    const e = validEmail(email)
-    if (known(r.pk)) (peers.get(r.pk)?.send || r.send)({ type: 'answer', id: r.peerId, intent: 'contact_request', shared: !!e, ...(e ? { email: e } : {}) })
-    return !!e
+    const wallet = r.intent === 'wallet_address'
+    const v = wallet ? validWallet(value) : validEmail(value)
+    const reply = { type: 'answer', id: r.peerId, intent: r.intent || 'contact_request', shared: !!v, ...(v ? (wallet ? { address: v } : { email: v }) : {}), ...(!v && wallet && none ? { none: true } : {}) }
+    if (known(r.pk)) (peers.get(r.pk)?.send || r.send)(reply)
+    return !!v
   }
   const waiting = new Map() // request id -> resolve
 
@@ -378,6 +384,15 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       r.timer = later(() => answerContact(requestId, null), CONTACT_MS)
       contactRequests.set(requestId, r)
       onContactRequest({ requestId, from: friendName(pk), field: 'email', expiresAt: r.at + CONTACT_MS })
+    } else if (msg.type === 'ask' && msg.intent === 'wallet_address') {
+      // A friend wants to send this user USD₮ and asks for the wallet address: the same rules as an
+      // email (a Share card, nothing without the tap, one open per friend, 2 minutes, a minute's pause).
+      if (!onContactRequest || [...contactRequests.values()].some((r) => r.pk === pk) || now() - (lastContact.get(pk) ?? -Infinity) < CONTACT_COOLDOWN_MS) { send({ type: 'answer', id: msg.id, intent: 'wallet_address', shared: false }); return }
+      const requestId = crypto.randomUUID()
+      const r = { pk, peerId: String(msg.id || '').slice(0, 64), send, at: now(), intent: 'wallet_address' }
+      r.timer = later(() => answerContact(requestId, null), CONTACT_MS)
+      contactRequests.set(requestId, r)
+      onContactRequest({ requestId, from: friendName(pk), field: 'wallet', expiresAt: r.at + CONTACT_MS })
     } else if (msg.type === 'ask' && msg.intent === 'note') {
       onNote({ from: friendName(pk), text: String(msg.text || '').slice(0, 500) })
       send({ type: 'answer', id: msg.id, intent: 'note', answer: 'delivered' })
@@ -436,7 +451,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     publicKey: id.publicKey,
     list: () => friends.map((f) => ({ name: f.name, theirName: f.theirName || null, online: peers.has(f.publicKey), near: !!peers.get(f.publicKey)?.near, publicKey: f.publicKey, met: f.met !== false })),
     /** The user tapped Share (email) or Don't share (null) on a friend's contact request. */
-    respondContact: (requestId, email) => answerContact(requestId, email),
+    respondContact: (requestId, value, opts) => answerContact(requestId, value, opts),
     /** Renames a friend on this side only (what this user calls them). The name stays unique. */
     renameFriend (publicKey, newName) {
       const f = friends.find((x) => x.publicKey === publicKey)
@@ -538,6 +553,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       // Only typed, checked fields cross: times for free_slots, one valid email for contact_request.
       if (intent === 'free_slots') return { name: f.name, slots: validSlots(a.slots), ...(typeof a.when === 'string' ? { when: whenToken(a.when) } : {}) }
       if (intent === 'contact_request') return { name: f.name, email: a.shared === true ? validEmail(a.email) : null }
+      if (intent === 'wallet_address') return { name: f.name, address: a.shared === true ? validWallet(a.address) : null, none: a.none === true }
       return { name: f.name, answer: typeof a.answer === 'string' ? a.answer.slice(0, 600) : null, ...(typeof a.when === 'string' ? { when: whenToken(a.when) } : {}) }
     },
     /**
