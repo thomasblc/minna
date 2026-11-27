@@ -154,6 +154,15 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   const MAX_UNVERIFIED = 4
   const STRANGER_BUF = 4096
   const FRIEND_BUF = 64e3
+  const SILENT_MS = 15000
+  // A friend away: dialed again every RETRY_MS (Hyperswarm itself waits 10 minutes after four failed
+  // tries), for RETRY_FOR after launch, a friend leaving, wake() or a new friend; then Hyperswarm's own
+  // retries only, so a friend away for days costs no network every 30 s in the background.
+  const RETRY_MS = 30e3
+  const RETRY_FOR = 10 * 60e3
+  let retryUntil = 0
+  let retryTimer = null
+  let stopped = false
   // Open connections from keys that were strangers when they connected; counted on the fly (a key that
   // became a friend on another connection no longer counts), never with a running total that can drift.
   const strangerConns = new Set()
@@ -216,6 +225,11 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     const pk = hex(conn.remotePublicKey)
     let buf = ''
     let dead = false
+    // Every Jarvis sends a keepalive after 5 s without writing (Hyperswarm's default), so a connection
+    // silent for SILENT_MS is dead: the other phone relaunched, slept or changed network. It is closed
+    // then (the friend shows offline and Hyperswarm dials again) instead of staying "online" for up to
+    // a minute while asks wait 8 s on it for nothing.
+    try { conn.setTimeout?.(SILENT_MS) } catch {}
     const send = (msg) => conn.write(JSON.stringify(msg) + '\n')
     const near = isNearAddress(conn.rawStream?.remoteHost)
     const stranger = !known(pk)
@@ -241,7 +255,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     // A stranger (let in only because an invite is open) proves it in its hello or is cut. Nothing is
     // kept about it, and the log says nothing about who it was.
     const deadline = stranger ? later(() => { if (!known(pk)) { logClosed(); kill() } }, HELLO_MS) : null
-    conn.on('close', () => { dead = true; settle(); cancel(deadline); if (peers.get(pk)?.conn === conn) peers.delete(pk) })
+    conn.on('close', () => { dead = true; settle(); cancel(deadline); if (peers.get(pk)?.conn === conn) { peers.delete(pk); keepTrying() } })
     if (known(pk)) { peers.set(pk, { conn, send, near }); onLog({ kind: 'p2p', what: `Connected to ${friendName(pk)}'s Jarvis` }) }
     // A newcomer on an invite topic introduces itself with the proof.
     // iproofs: this Jarvis proves it holds the secrets of its own open invites, so a friend who
@@ -364,7 +378,28 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     }
     await swarm.flush().catch(() => {})
   }
+  // Friends not connected: their topics are looked up again and their keys dialed again.
+  const redialAway = () => {
+    const away = friends.filter((f) => !peers.has(f.publicKey) && !blocked.has(f.publicKey))
+    for (const f of away) {
+      for (const t of f.topics || [f.topic]) { try { swarm.status?.(Buffer.from(t, 'hex'))?.refresh?.({ client: true, server: true }) } catch {} }
+      dial(f.publicKey)
+    }
+    return away.length
+  }
+  const tick = () => {
+    retryTimer = null
+    if (stopped || now() >= retryUntil) return
+    redialAway()
+    retryTimer = later(tick, RETRY_MS); retryTimer?.unref?.()
+  }
+  function keepTrying () {
+    if (stopped) return
+    retryUntil = now() + RETRY_FOR
+    if (!retryTimer) { retryTimer = later(tick, RETRY_MS); retryTimer?.unref?.() }
+  }
   joinAll()
+  keepTrying()
 
   return {
     name,
@@ -439,7 +474,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       // The user chose this friend: a removal earlier in the session no longer applies, and the
       // swarm's ban on that key (from our firewall refusing it) is lifted.
       blocked.delete(k); swarm.peers?.get?.(k)?.ban?.(false)
-      if (known(k)) dial(k)
+      if (known(k)) { dial(k); keepTrying() }
       pendingAccepts.push(s)
       // Only the last few: every proof rides in each hello, and a hello must stay under the 4 KB a
       // stranger may send.
@@ -477,14 +512,9 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
      * Returns how many friends were offline.
      */
     wake () {
-      const away = friends.filter((f) => !peers.has(f.publicKey) && !blocked.has(f.publicKey))
-      if (!away.length) return 0
-      for (const f of away) {
-        for (const t of f.topics || [f.topic]) { try { swarm.status?.(Buffer.from(t, 'hex'))?.refresh?.({ client: true, server: true }) } catch {} }
-        dial(f.publicKey)
-      }
-      return away.length
+      keepTrying()
+      return redialAway()
     },
-    destroy: () => { for (const s of [...invites.keys()]) closeInvite(s); for (const id of [...contactRequests.keys()]) answerContact(id, null); return swarm.destroy() }
+    destroy: () => { stopped = true; cancel(retryTimer); retryTimer = null; for (const s of [...invites.keys()]) closeInvite(s); for (const id of [...contactRequests.keys()]) answerContact(id, null); return swarm.destroy() }
   }
 }

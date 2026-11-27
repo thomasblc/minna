@@ -425,3 +425,41 @@ test('each friend is dialed by key at start, redialed on wake while away, and no
   assert.deepEqual(sw.undialed, [pk])
   assert.equal(j.f.wake(), 0)
 })
+
+test('a friend connection silent for 15 s is closed; a friend away is dialed every 30 s for 10 minutes, then left to Hyperswarm', async () => {
+  const pk = crypto.randomBytes(32).toString('hex')
+  const topic = crypto.randomBytes(32).toString('hex')
+  const j = jarvis('Me', [{ name: 'Alex', publicKey: pk, topic }])
+  const sw = j.swarm()
+  // The connection is told to close after 15 s without a byte from the other side.
+  const conn = new EventEmitter(); conn.remotePublicKey = Buffer.from(pk, 'hex'); conn.write = () => {}
+  conn.destroy = () => conn.emit('close'); conn.setTimeout = (ms) => { conn.silent = ms }
+  sw.emit('connection', conn, {})
+  conn.emit('data', Buffer.from(JSON.stringify({ type: 'hello', name: 'Alex', publicKey: pk }) + '\n'))
+  assert.equal(conn.silent, 15000)
+  assert.equal(j.f.list()[0].online, true)
+  // Connected: the 30 s ticks dial nobody.
+  const dials = () => sw.dialed.length
+  const before = dials()
+  j.clock.tick(30e3); j.clock.tick(30e3)
+  assert.equal(dials(), before)
+  // The connection dies: offline at once, and the key is dialed again every 30 s.
+  conn.destroy()
+  assert.equal(j.f.list()[0].online, false)
+  j.clock.tick(30e3); assert.equal(dials(), before + 1)
+  j.clock.tick(30e3); assert.equal(dials(), before + 2)
+  assert.ok(sw.refreshed.includes(topic))
+  // After 10 minutes away, our ticks stop (Hyperswarm keeps its own slow retries).
+  for (let i = 0; i < 20; i++) j.clock.tick(30e3)
+  const after = dials()
+  j.clock.tick(30e3); j.clock.tick(30e3)
+  assert.equal(dials(), after)
+  // Back on screen (wake): dialed now, and every 30 s again.
+  assert.equal(j.f.wake(), 1)
+  assert.equal(dials(), after + 1)
+  j.clock.tick(30e3); assert.equal(dials(), after + 2)
+  // Stopped: no more ticks.
+  j.f.destroy()
+  j.clock.tick(30e3); j.clock.tick(30e3)
+  assert.equal(dials(), after + 2)
+})
