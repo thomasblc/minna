@@ -548,3 +548,20 @@ test('suspend and resume: run one after the other, nothing dialed while suspende
   sw.suspend = async () => {}
   await j.f.suspend(); assert.equal((await j.f.suspend()).already, true)
 })
+
+test('after suspend, peers Hyperswarm dropped from its queue are no longer marked queued; a stuck flush ends after 10 s', async () => {
+  const j = jarvis('Me')
+  const sw = j.swarm()
+  const stale = { queued: true, waiting: true }
+  sw.peers = new Map([['x', stale]])
+  sw.suspend = async () => {}
+  await j.f.suspend()
+  assert.deepEqual(stale, { queued: false, waiting: false })
+  await j.f.resume()
+  // A flush that never resolves (it waited on a dropped queue entry): the invite still returns.
+  sw.flush = () => new Promise(() => {})
+  const p = j.f.invite('Bob')
+  await new Promise((r) => setImmediate(r))
+  j.clock.tick(10000)
+  assert.match(await p, /^jarvis1:/)
+})

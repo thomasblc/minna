@@ -176,6 +176,13 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   let suspended = false
   let lifecycle = Promise.resolve()
   const serial = (fn) => { const p = lifecycle.then(fn, fn); lifecycle = p.catch(() => {}); return p }
+  // A flush waits at most FLUSH_MS: Hyperswarm's suspend() drops its dial queue, and a flush that was
+  // waiting on a dropped entry never resolves (an invite or accept tapped just before leaving hung).
+  const FLUSH_MS = 10000
+  const flushed = () => new Promise((resolve) => {
+    const t = later(resolve, FLUSH_MS)
+    Promise.resolve(swarm.flush()).catch(() => {}).then(() => { cancel(t); resolve() })
+  })
   // Open connections from keys that were strangers when they connected; counted on the fly (a key that
   // became a friend on another connection no longer counts), never with a running total that can drift.
   const strangerConns = new Set()
@@ -481,7 +488,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       for (const p of swarm.peers?.values?.() || []) if (p.banned) p.ban?.(false)
       invites.set(secret, { at: now(), name: forName, timer: later(() => closeInvite(secret), INVITE_MS) })
       swarm.join(topicOf(secret), { server: true, client: true })
-      await swarm.flush().catch(() => {})
+      await flushed()
       return `jarvis1:${Buffer.from(JSON.stringify({ s: secret, k: id.publicKey, n: name })).toString('base64url')}`
     },
     async accept (code, myName = null) {
@@ -508,7 +515,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       if (pendingAccepts.length > 8) pendingAccepts.splice(0, pendingAccepts.length - 8)
       peers.get(k)?.send({ type: 'hello', name, publicKey: id.publicKey, proofs: [proofOf(s, id.publicKey)], iproofs: [...invites.keys()].map((x) => proofOf(x, id.publicKey)) })
       swarm.join(topicOf(s), { server: true, client: true })
-      await swarm.flush().catch(() => {})
+      await flushed()
       return friends.find((f) => f.publicKey === k)?.name || n
     },
     /** Ask a friend's Jarvis something typed; resolves with its answer or null after `ms`. */
@@ -559,6 +566,10 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       suspended = true
       cancel(retryTimer); retryTimer = null
       try { await swarm.suspend?.() } catch {}
+      // Hyperswarm's suspend() starts a new, empty dial queue but leaves the dropped peers marked
+      // queued (and waiting): joinPeer then skipped them for the rest of the session. Nothing is
+      // queued now, so every such mark is stale.
+      for (const p of swarm.peers?.values?.() || []) { p.queued = false; p.waiting = false }
       return { ms: now() - t0 }
     }),
     /** Back on screen: the socket is bound again, topics announced, friends dialed now and every 30 s. */
