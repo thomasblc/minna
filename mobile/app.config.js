@@ -35,6 +35,7 @@ export default {
         NSCalendarsFullAccessUsageDescription: 'Jarvis reads your calendar to answer what is planned, and adds or moves events after you say yes. It stays on this iPhone.',
         NSPhotoLibraryUsageDescription: 'Jarvis reads a photo you pick, on this iPhone. Nothing is uploaded.',
         NSCameraUsageDescription: 'Jarvis can read a photo you take, on this iPhone. Nothing is uploaded.',
+        NSFaceIDUsageDescription: 'Face ID opens your Jarvis wallet for each payment. The recovery phrase stays on this iPhone.',
         LSApplicationQueriesSchemes: ['whatsapp'],
         ITSAppUsesNonExemptEncryption: false
       }

@@ -12,7 +12,7 @@ Pod::Spec.new do |s|
   s.public_header_files = 'JarvisImage.h'
   # stable-diffusion.cpp (QVAC fork, CoreML sidecars), built by scripts/build-sd-ios.sh into sdlib/.
   s.vendored_libraries = 'sdlib/*.a'
-  s.frameworks = 'CoreML', 'Metal', 'MetalKit', 'Accelerate', 'Foundation', 'UIKit'
+  s.frameworks = 'CoreML', 'Metal', 'MetalKit', 'Accelerate', 'Foundation', 'UIKit', 'LocalAuthentication', 'Security'
   s.libraries = 'c++'
   s.pod_target_xcconfig = {
     'HEADER_SEARCH_PATHS' => '"$(PODS_TARGET_SRCROOT)/sdinclude"',

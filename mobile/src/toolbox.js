@@ -30,9 +30,9 @@ const EMAIL_RE = /^[^\s<>@"',;]+@[^\s<>@"',;]+\.[a-z]{2,}$/i // a whole address,
 const quick = (en) => (QUICK && en ? { done: { en }, quick: true } : {})
 // Calendar and contact writes: Android first (JarvisPim.kt); iOS and the Mac join with their adapters.
 export const PIM_TOOLS = ['read_calendar', 'create_event', 'change_event', 'save_contact']
-// The wallet (Android, test network): shown to the model only once a wallet exists (App.js toolsNow).
+// The wallet (test network, Android and iOS): shown to the model only once a wallet exists (App.js toolsNow).
 export const WALLET_TOOLS = ['wallet_balance', 'send_crypto']
-export const DEVICE_TOOLS = ANDROID ? [...PHONE_TOOLS, 'read_messages', 'look_at_screen', ...PIM_TOOLS, ...WALLET_TOOLS] : [...PHONE_TOOLS, ...PIM_TOOLS]
+export const DEVICE_TOOLS = [...PHONE_TOOLS, ...(ANDROID ? ['read_messages', 'look_at_screen'] : []), ...PIM_TOOLS, ...WALLET_TOOLS]
 const digits = (x) => String(x || '').replace(/[^\d]/g, '').slice(-9)
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']

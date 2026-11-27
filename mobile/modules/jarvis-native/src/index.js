@@ -74,15 +74,17 @@ export const contactDelete = pim('contactDelete')
 // iOS: calendar access, "granted" | "denied" | "ask" (ask = true shows iOS's prompt). Android: PermissionsAndroid.
 export const calAccess = pim('calAccess')
 
-// The wallet vault (Android): the wallet's recovery phrase opens only with the user's fingerprint,
-// face or screen lock, once per use. vaultStatus() -> { exists, auth: 'ok' | reason };
+// The wallet vault (Android: Keystore + fingerprint, face or screen lock; iOS: Keychain + Face ID,
+// Touch ID or passcode): the wallet's recovery phrase opens only with the user, once per use.
+// vaultStatus() -> { exists, auth: 'ok' | reason };
 // vaultStore/vaultOpen resolve { ok } / { secret } or { error } ('cancelled' when the user said no).
 // Never log what vaultOpen returns.
 export const vaultStatus = () => { try { return Native.vaultStatus?.() || { exists: false, auth: 'This phone has no wallet vault.' } } catch { return { exists: false, auth: 'This phone has no wallet vault.' } } }
 export const vaultStore = (secret, title, subtitle = '') => Native.vaultStore ? Native.vaultStore(String(secret), String(title), String(subtitle)) : Promise.resolve({ error: 'This phone has no wallet vault.' })
 export const vaultOpen = (title, subtitle = '') => Native.vaultOpen ? Native.vaultOpen(String(title), String(subtitle)) : Promise.resolve({ error: 'This phone has no wallet vault.' })
 export const vaultDrop = () => { try { return !!Native.vaultDrop?.() } catch { return false } }
-// Android: no screenshot or screen recording of Jarvis while on (the recovery phrase on screen).
+// The recovery phrase on screen. Android: no screenshot or recording while on. iOS: hidden from the
+// app switcher and from a recording (iOS cannot block a screenshot).
 export const secureScreen = (on) => { try { return !!Native.secureScreen?.(!!on) } catch { return false } }
 // The P2P identity kept encrypted by the platform (Android Keystore, iOS Keychain).
 // Load: the JSON text, null when none was ever kept, rejects when one is kept but cannot be read.

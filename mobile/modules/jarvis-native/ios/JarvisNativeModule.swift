@@ -26,6 +26,7 @@ public class JarvisNativeModule: Module {
         }
         JarvisLog.write("BACKUP excluded: Documents \(flag(docs)), .qvac/kv-cache \(flag(docs.appendingPathComponent(".qvac/kv-cache")))")
         JarvisKeys.dropStale(docs)
+        JarvisVault.dropStale()
         // --friends-rotate (a test launch from a paired Mac): a new friends identity at this start.
         if ProcessInfo.processInfo.arguments.contains("--friends-rotate") { JarvisKeys.rotate(docs) }
       }
@@ -53,6 +54,19 @@ public class JarvisNativeModule: Module {
     // overwrite a kept identity; replace is only Settings > Reset key, after a warning.
     AsyncFunction("p2pIdentityLoad") { () throws -> String? in try JarvisKeys.load() }
     AsyncFunction("p2pIdentitySave") { (json: String, replace: Bool) -> String? in JarvisKeys.save(json, replace: replace) }
+
+    // ---- The wallet vault (JarvisVault.swift): the seed opens only with Face ID, Touch ID or the
+    // passcode, once per use. Same answers as Android: { ok } / { secret } / { error: 'cancelled' | reason }.
+    Function("vaultStatus") { () -> [String: Any] in ["exists": JarvisVault.exists(), "auth": JarvisVault.canAuthenticate()] }
+    AsyncFunction("vaultStore") { (secret: String, title: String, subtitle: String, promise: Promise) in
+      JarvisVault.store(secret, title: title, subtitle: subtitle) { err in promise.resolve(err == nil ? ["ok": true] : ["error": err!]) }
+    }
+    AsyncFunction("vaultOpen") { (title: String, subtitle: String, promise: Promise) in
+      JarvisVault.open(title: title, subtitle: subtitle) { secret, err in promise.resolve(secret != nil ? ["secret": secret!] : ["error": err ?? JarvisVault.cancelled]) }
+    }
+    Function("vaultDrop") { () -> Bool in JarvisVault.drop(); return true }
+    // The recovery phrase on screen: hidden from the app switcher and from a recording (iOS cannot block a screenshot).
+    Function("secureScreen") { (on: Bool) -> Bool in JarvisSecureScreen.set(on); return true }
 
     // phys_footprint is the number jetsam uses to kill the app; os_proc_available_memory is
     // how much more iOS will let it take before that happens.
