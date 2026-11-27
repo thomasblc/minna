@@ -387,7 +387,10 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
     } else if (msg.type === 'ask' && msg.intent === 'wallet_address') {
       // A friend wants to send this user USD₮ and asks for the wallet address: the same rules as an
       // email (a Share card, nothing without the tap, one open per friend, 2 minutes, a minute's pause).
-      if (!onContactRequest || [...contactRequests.values()].some((r) => r.pk === pk) || now() - (lastContact.get(pk) ?? -Infinity) < CONTACT_COOLDOWN_MS) { send({ type: 'answer', id: msg.id, intent: 'wallet_address', shared: false }); return }
+      // No card possible here (the Mac): a plain no. A card already open, or one answered less than a
+      // minute ago: "wait a minute", so the sender is not told the friend declined.
+      if (!onContactRequest) { send({ type: 'answer', id: msg.id, intent: 'wallet_address', shared: false }); return }
+      if ([...contactRequests.values()].some((r) => r.pk === pk) || now() - (lastContact.get(pk) ?? -Infinity) < CONTACT_COOLDOWN_MS) { send({ type: 'answer', id: msg.id, intent: 'wallet_address', shared: false, refused: true }); return }
       const requestId = crypto.randomUUID()
       const r = { pk, peerId: String(msg.id || '').slice(0, 64), send, at: now(), intent: 'wallet_address' }
       r.timer = later(() => answerContact(requestId, null), CONTACT_MS)
@@ -397,7 +400,9 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       onNote({ from: friendName(pk), text: String(msg.text || '').slice(0, 500) })
       send({ type: 'answer', id: msg.id, intent: 'note', answer: 'delivered' })
     } else if (msg.type === 'answer') {
-      waiting.get(msg.id)?.(msg); waiting.delete(msg.id)
+      // Only the friend who was asked can answer (the id is also unguessable).
+      const w = waiting.get(msg.id)
+      if (w && w.pk === pk) { waiting.delete(msg.id); w.resolve(msg) }
     }
   }
 
@@ -542,7 +547,7 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       const reqId = crypto.randomUUID()
       const answer = new Promise((resolve) => {
         const t = later(() => { waiting.delete(reqId); resolve(null) }, ms)
-        waiting.set(reqId, (a) => { cancel(t); resolve(a) })
+        waiting.set(reqId, { pk: f.publicKey, resolve: (a) => { cancel(t); resolve(a) } })
       })
       peer.send({ type: 'ask', id: reqId, intent, ...payload })
       const a = await answer

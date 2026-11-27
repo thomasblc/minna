@@ -579,8 +579,8 @@ test('wallet_address: a Share card, nothing without the tap, only a 0x address c
   await settle()
   assert.equal(got.requests.length, 1)
   assert.equal(got.requests[0].field, 'wallet')
-  // A second one while the first is open: no.
-  assert.equal((await A.ask('Alex', 'wallet_address', {}, 5000)).address, null)
+  // A second one while the first is open: "wait a minute", never a false "did not share".
+  assert.match((await A.ask('Alex', 'wallet_address', {}, 5000)).error, /wait a minute/)
   // An email or text where the address should be is refused by this phone itself.
   assert.equal(B.respondContact(got.requests[0].requestId, 'alex@example.com'), false)
   assert.deepEqual(await p, { name: 'Alex', address: null, none: false })

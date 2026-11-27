@@ -152,7 +152,8 @@ export function watchIncoming (address, onSeen, { ms = 5 * 60e3, every = 8000 } 
     try {
       if (from == null) from = Math.max(0, Number(BigInt(await sepoliaRpc('eth_blockNumber', []))) - 2)
       const logs = await sepoliaRpc('eth_getLogs', [{ address: USDT.address, topics: [TRANSFER, null, me], fromBlock: '0x' + from.toString(16), toBlock: 'latest' }])
-      const got = (Array.isArray(logs) ? logs : []).find((l) => !l.removed && String(l.topics?.[2] || '').toLowerCase() === me)
+      // A zero-value transfer (anyone can make one) is not a payment: keep watching.
+      const got = (Array.isArray(logs) ? logs : []).find((l) => { try { return !l.removed && String(l.topics?.[2] || '').toLowerCase() === me && BigInt(l.data) > 0n } catch { return false } })
       if (got) { stopped = true; onSeen({ amount: unitText(BigInt(got.data), USDT.decimals), tx: got.transactionHash }); return }
     } catch {}
     if (Date.now() < end) t = setTimeout(tick, every); else stopped = true
@@ -736,11 +737,15 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       if (tm.length) return no(await tetherMe(tm[0]))
       const said = [...new Set(words.match(/(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g) || [])]
         .filter((a, i, all) => all.findIndex((b) => b.toLowerCase() === a.toLowerCase()) === i)
-      let addr = said.find((a) => a.toLowerCase() === String(to || '').trim().toLowerCase()) || (said.length === 1 ? said[0] : null)
       // A friend with their own Jarvis, named in the user's own words now: their phone shares its wallet
       // address over P2P for this send, after a tap there. Asked each time, never kept, never read from
-      // a message, an email or a page.
-      const friend = !said.length ? await friendTo(to, now) : null
+      // a message, an email or a page. A friend named now wins over an address said in the request
+      // before ("Send 5 to Alex instead" after "Send 5 to 0xABC...").
+      const friend = !/0x[0-9a-f]{40}|@/i.test(String(to || '')) ? await friendTo(to, now) : null
+      // The address the tool was given, if the user said it (now or just before); else the one address the
+      // user says now. Never an address from the request before when the tool names someone else.
+      const saidNow = [...new Set(String(ctx?.heardRaw || '').match(/(?<![0-9a-fA-F])0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g) || [])]
+      let addr = friend ? null : said.find((a) => a.toLowerCase() === String(to || '').trim().toLowerCase()) || (saidNow.length === 1 ? saidNow[0] : null)
       if (!addr && !friend) return no(said.length > 1 ? 'Which address? You gave more than one.' : 'Paste the full address, 0x followed by 40 characters, or a name@tether.me address, and say the amount again.')
       const units = toUnits(amount, USDT.decimals)
       if (units == null || units <= 0n) return no('How many USD₮?')

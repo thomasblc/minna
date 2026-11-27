@@ -559,6 +559,7 @@ export default function App () {
   }, [])
   // The address this user shares with a friend: the connected mail account, or one set for sharing.
   const myEmail = () => mailBox.conf?.address || getState('me.email', null)
+  const stopWatch = useRef(null)
   async function answerShare (it, share) {
     setItems((xs) => xs.map((x) => (x === it ? { ...x, done: share ? 'shared' : 'kept' } : x)))
     const ok = await friendsBox.respondContact(it.requestId, share ? it.value : null).catch(() => false)
@@ -568,7 +569,9 @@ export default function App () {
     // only then said, with the transaction. Never on the friend's word.
     if (share && ok && it.field === 'wallet') {
       const t0 = Date.now()
-      watchIncoming(it.value, ({ amount, tx }) => {
+      // One watch at a time: a second share replaces the first, so one transfer is said once.
+      stopWatch.current?.()
+      stopWatch.current = watchIncoming(it.value, ({ amount, tx }) => {
         log(`WALLET received after share, ${Date.now() - t0} ms`)
         add({ k: 'note', text: `${it.from} sent you ${amount} test USD₮. Open the transaction.`, url: `https://sepolia.etherscan.io/tx/${tx}` })
       })
@@ -1835,7 +1838,7 @@ export default function App () {
                 <TextInput style={s.formInput} value={friendCode.input} onChangeText={(v) => setFriendCode({ ...friendCode, input: v })} placeholder="Friend's code" placeholderTextColor={C.muted} autoCapitalize="none" autoCorrect={false} />
                 <TextInput style={s.formInput} value={friendCode.name || ''} onChangeText={(v) => setFriendCode({ ...friendCode, name: v })} placeholder="Their name" placeholderTextColor={C.muted} />
                 {friendCode.error ? <Text style={s.err}>{friendCode.error}</Text> : null}
-                <Pressable accessibilityRole="button" style={[s.btn, (friendCode.busy || !friendCode.input) && s.off]} disabled={friendCode.busy || !friendCode.input} onPress={addFriend}><Text style={s.btnText}>{friendCode.busy ? 'Adding' : 'Add friend'}</Text></Pressable>
+                <Pressable accessibilityRole="button" style={[s.btn, (friendCode.busy || !friendCode.input || !(friendCode.name || '').trim()) && s.off]} disabled={friendCode.busy || !friendCode.input || !(friendCode.name || '').trim()} onPress={addFriend}><Text style={s.btnText}>{friendCode.busy ? 'Adding' : 'Add friend'}</Text></Pressable>
               </View>
               )
             : (
