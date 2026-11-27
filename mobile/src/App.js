@@ -445,7 +445,7 @@ export default function App () {
     try {
       const l = await friendsBox.list()
       setP2pOn(!!friendsBox.started)
-      // Every 4 s: the state (a disk write) and the list (a re-render) only when something changed.
+      // The state (a disk write) and the list (a re-render) only when something changed.
       const key = JSON.stringify(l.friends.map((f) => [f.name, f.online, f.near, f.met]))
       if (key === lastFriends.current) return
       lastFriends.current = key
@@ -454,18 +454,17 @@ export default function App () {
       setFriendList(l.friends); setState('friends.count', l.friends.length); setState('friends.names', l.friends.map((f) => f.name).filter(Boolean)); ctx.current.tools = toolsNow(); ctx.current.friends = getState('friends.names', [])
     } catch {}
   }
-  // Every 4 s while friends are on: a friend's question shows in the chat within seconds. Every second
-  // in the first 90 s after launch or a return to the screen while a friend is still offline: the
-  // chip turns online as soon as the friend connects (one small worker call, no write if unchanged).
+  // Every second while Jarvis is on screen: a friend's chip turns online or offline within a second
+  // of the connection (it lagged up to 4 s behind the other phone), and a friend's question shows at
+  // once. One small worker call, no write or re-render when nothing changed. Every 4 s in the background.
   const onlineCount = useRef(-1)
-  const fastUntil = useRef(Date.now() + 90e3)
   useEffect(() => {
     let n = 0
+    let busy = false // a slow worker answer is not stacked with the next ones
     const t = setInterval(() => {
       n++
-      if (!friendsBox.started) return
-      const fast = Date.now() < fastUntil.current && onlineCount.current < getState('friends.count', 0)
-      if (fast || n % 4 === 0) refreshFriends()
+      if (!friendsBox.started || busy) return
+      if (AppState.currentState === 'active' || n % 4 === 0) { busy = true; refreshFriends().finally(() => { busy = false }) }
     }, 1000)
     // Back on screen: friends who are away are dialed again (a phone asleep may have lost them), and
     // the mail connection is checked, so the next question does not wait on a dead one.
@@ -475,7 +474,6 @@ export default function App () {
       if (st === 'background') { awayAt = Date.now(); return }
       if (st !== 'active' || !awayAt || Date.now() - awayAt < 20e3) return
       awayAt = 0
-      fastUntil.current = Date.now() + 90e3
       if (friendsBox.started) bare.friendsWake().then((r) => { if (r?.away) log(`FRIENDS wake: ${r.away} away, dialing again`) }).catch(() => {})
       if (mailBox.conf) mailBox.warm('resume')
     })
