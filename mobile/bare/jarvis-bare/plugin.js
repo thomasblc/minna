@@ -134,7 +134,8 @@ function account ({ conf, password }) {
 let friends = null
 const notes = []
 const asks = [] // free/busy questions a friend's Jarvis asked, for the chat (one each, then gone)
-const contactReqs = [] // a friend's Jarvis asks for this user's email: a Share card (one each, then gone)
+const contactReqs = []
+const payments = [] // payment notices from friends (hash, amount): the app checks each one on the chain // a friend's Jarvis asks for this user's email: a Share card (one each, then gone)
 let busyNow = []
 // `identity` (Android): the P2P identity is kept by the app, encrypted with a Keystore key, and passed
 // in ({ publicKey, secretKey } hex, or null when there is none yet). It is then never written to the
@@ -160,6 +161,8 @@ function startFriends ({ dir, name, busy = [], identity }) {
     onNote: (n) => notes.push({ at: new Date().toISOString(), ...n }),
     onAsked: (a) => { asks.push({ at: new Date().toISOString(), ...a }); if (asks.length > 50) asks.shift() },
     onContactRequest: (r) => { contactReqs.push(r); if (contactReqs.length > 10) contactReqs.shift() },
+    // A friend's Jarvis says it sent test USD₮ here: the app checks it on the chain (core/friends.mjs).
+    onPayment: (p) => { payments.push(p); if (payments.length > 10) payments.shift() },
     // Same as the Mac: busy slots set by the user, filtered by the day asked about.
     busy: (when) => busyFor(busyNow, when)
   })
@@ -207,7 +210,7 @@ export default definePlugin({
     }),
     mailRead: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const t = timed(); const mine = {}; try { const mails = await account(req).read(req.query || {}, mine); return json({ mails, timing: { ...t.done(), reused: !!mine.reused, bytes: mine.bytes || 0 } }) } finally { t.stop() } } }),
     friendsStart: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const f = startFriends(req); const out = { publicKey: f.publicKey, friends: f.list(), ...(created ? { created } : {}) }; created = null; return out } }),
-    friendsList: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => ({ friends: need().list(), notes: notes.splice(0), asks: asks.splice(0), contactRequests: contactReqs.splice(0), openInvites: need().openInvites(), suspended: need().isSuspended() }) }),
+    friendsList: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async () => ({ friends: need().list(), notes: notes.splice(0), asks: asks.splice(0), contactRequests: contactReqs.splice(0), payments: payments.splice(0), openInvites: need().openInvites(), suspended: need().isSuspended() }) }),
     friendsInvite: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ code: await need().invite(req.name ? String(req.name) : null) }) }),
     friendsRespondContact: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => { const v = req.value ?? req.email; return { shared: need().respondContact(String(req.requestId || ''), v == null ? null : String(v), { none: req.none === true }) } } }),
     friendsRename: defineHandler({ requestSchema: any, responseSchema: any, streaming: false, handler: async (req) => ({ name: need().renameFriend(String(req.publicKey || ''), String(req.name || '')) }) }),

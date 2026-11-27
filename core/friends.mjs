@@ -129,7 +129,13 @@ export const isNearAddress = (host) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01]
 const topicOf = (secretHex) => crypto.createHash('sha256').update(`jarvis-friends:${secretHex}`).digest()
 const proofOf = (secretHex, pkHex) => crypto.createHmac('sha256', Buffer.from(secretHex, 'hex')).update(pkHex).digest('hex')
 
-export function createFriends ({ name, store, deps, onNote = /** @type {(n: object) => void} */ (() => {}), onLog = /** @type {(e: object) => void} */ (() => {}), onAsked = /** @type {(a: object) => void} */ (() => {}), onContactRequest = /** @type {((r: object) => void) | null} */ (null), busy = /** @type {(when: string) => string[]} */ (() => []) }) {
+/** A payment notice's fields, checked (a UserOperation or transaction hash, a test USD₮ amount), or null. */
+export const validPayment = (p) => {
+  const hash = typeof p?.hash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(p.hash) ? p.hash : null
+  const amount = typeof p?.amount === 'string' && /^\d{1,4}(?:\.\d{1,6})?$/.test(p.amount) && Number(p.amount) > 0 && Number(p.amount) <= 1000 ? p.amount : null
+  return hash && amount && p.token === 'usdt' && p.net === 'sepolia' ? { hash, amount, token: 'usdt', net: 'sepolia' } : null
+}
+export function createFriends ({ name, store, deps, onPayment = /** @type {((p: object) => void) | null} */ (null), onNote = /** @type {(n: object) => void} */ (() => {}), onLog = /** @type {(e: object) => void} */ (() => {}), onAsked = /** @type {(a: object) => void} */ (() => {}), onContactRequest = /** @type {((r: object) => void) | null} */ (null), busy = /** @type {(when: string) => string[]} */ (() => []) }) {
   crypto = deps.crypto
   const { Hyperswarm, hcrypto } = deps
   // A clock that tests can replace (deps.now, deps.setTimeout, deps.clearTimeout).
@@ -207,6 +213,8 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
   const ASK_MAX = 10
   const CONTACT_COOLDOWN_MS = 60e3
   const askTimes = new Map() // publicKeyHex -> times of recent asks
+  const PAY_MAX = 3
+  const payTimes = new Map() // publicKeyHex -> times of recent payment notices
   const lastContact = new Map() // publicKeyHex -> when its last contact request ended
   // Asks in the last minute from this friend (bounded: never more than 3 x ASK_MAX + 1 kept).
   const asksLastMinute = (pk) => {
@@ -396,6 +404,16 @@ export function createFriends ({ name, store, deps, onNote = /** @type {(n: obje
       r.timer = later(() => answerContact(requestId, null), CONTACT_MS)
       contactRequests.set(requestId, r)
       onContactRequest({ requestId, from: friendName(pk), field: 'wallet', expiresAt: r.at + CONTACT_MS })
+    } else if (msg.type === 'ask' && msg.intent === 'payment_sent') {
+      // A friend's Jarvis says it sent this user test USD₮: the hash, the amount, the token, the network,
+      // nothing else. The app shows "checking" and says "received" only once the chain shows it.
+      // At most PAY_MAX notices a minute from one friend (each one makes this phone ask the network).
+      const p = validPayment(msg)
+      const n = (payTimes.get(pk) || []).filter((x) => now() - x < 60e3)
+      if (!p || !onPayment || n.length >= PAY_MAX) { send({ type: 'answer', id: msg.id, intent: 'payment_sent', answer: 'refused' }); return }
+      payTimes.set(pk, [...n, now()])
+      onPayment({ from: friendName(pk), publicKey: pk, ...p })
+      send({ type: 'answer', id: msg.id, intent: 'payment_sent', answer: 'delivered' })
     } else if (msg.type === 'ask' && msg.intent === 'note') {
       onNote({ from: friendName(pk), text: String(msg.text || '').slice(0, 500) })
       send({ type: 'answer', id: msg.id, intent: 'note', answer: 'delivered' })

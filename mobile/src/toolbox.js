@@ -143,7 +143,7 @@ const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523
  * (Transfer logs to this address), never on the friend's word. Polls every 8 s for `ms`; calls
  * onSeen({ amount, tx }) for the first new transfer, then stops. Returns stop().
  */
-export function watchIncoming (address, onSeen, { ms = 5 * 60e3, every = 8000 } = {}) {
+export function watchIncoming (address, onSeen, { ms = 5 * 60e3, every = 3000 } = {}) {
   let stopped = false; let from = null; let t = null
   const end = Date.now() + ms
   const me = '0x' + address.slice(2).toLowerCase().padStart(64, '0')
@@ -160,6 +160,43 @@ export function watchIncoming (address, onSeen, { ms = 5 * 60e3, every = 8000 } 
   }
   tick()
   return () => { stopped = true; clearTimeout(t) }
+}
+/**
+ * A friend's Jarvis said it sent `amount` test USD₮ (core/friends.mjs payment_sent, `hash` a UserOperation
+ * hash, or a transaction hash). Checked on the chain, never taken on the friend's word: the bundler
+ * (Candide, keyless) only turns the UserOperation hash into a transaction hash; the Sepolia receipt must
+ * then show status 1 and a Transfer of exactly that amount of the USD₮ token to `address`. Every 3 s for
+ * 5 minutes; onDone({ ok, tx }) once (ok false: failed, another amount or recipient, or not seen).
+ */
+export function checkPayment ({ hash, amount }, address, onDone, { ms = 5 * 60e3, every = 3000 } = {}) {
+  let stopped = false; let t = null
+  const end = Date.now() + ms
+  const want = toUnits(String(amount), USDT.decimals)
+  const me = '0x' + String(address).slice(2).toLowerCase().padStart(64, '0')
+  const big = (x) => { try { return BigInt(x) } catch { return -1n } }
+  const finish = (r) => { if (stopped) return; stopped = true; clearTimeout(t); onDone(r) }
+  const tick = async () => {
+    if (stopped) return
+    try {
+      const op = await bundler('eth_getUserOperationReceipt', [hash]).catch(() => null)
+      const tx = /^0x[0-9a-fA-F]{64}$/.test(String(op?.receipt?.transactionHash || '')) ? op.receipt.transactionHash : null
+      const rcpt = await sepoliaRpc('eth_getTransactionReceipt', [tx || hash]).catch(() => null)
+      if (rcpt) {
+        const ok = rcpt.status === '0x1' && want != null && (rcpt.logs || []).some((l) => String(l.address || '').toLowerCase() === USDT.address && l.topics?.[0] === TRANSFER && String(l.topics?.[2] || '').toLowerCase() === me && big(l.data) === want)
+        return finish({ ok, tx: rcpt.transactionHash })
+      }
+    } catch {}
+    if (Date.now() < end) t = setTimeout(tick, every); else finish({ ok: false, timeout: true })
+  }
+  tick()
+  return () => { stopped = true; clearTimeout(t) }
+}
+async function bundler (method, params) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000)
+  try {
+    const r = await fetch(PAYMASTER.url, { method: 'POST', signal: ctl.signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }).then((x) => x.json())
+    return r?.result ?? null
+  } finally { clearTimeout(t) }
 }
 /** The wallet screen: what the wallet holds, as text. { usdt: '12.5', eth: '0.049', at } or throws. */
 export async function walletBalances (address) {

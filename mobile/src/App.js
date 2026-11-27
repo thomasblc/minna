@@ -28,7 +28,7 @@ import { lookup as mailLookup } from '../../core/mail/account.mjs' // pure JS: p
 import { secureScreen, vaultStatus, vaultStore, vaultOpen, vaultDrop, memory, launchArgs, log, getState, setState, sendSms, takeAssist, onAssist, insets, externalDir, sendWhatsApp, senderReady, openSenderSettings, notificationAccess, openNotificationAccess, testCalendar, calendars, calCreate, calEvent, calUpdate, calCancel, calEvents, contactSave, contactRead, contactDelete, calAccess, clearLog, p2pIdentityLoad, p2pIdentitySave, writeTestFile, deleteTestFile } from 'jarvis-native'
 import { Directory, Paths } from 'expo-file-system'
 import { FEATURES, PROFILE, load, unload, use, prepare, setStandby, onDemand, onChange, getStatus, modelId, setEnabled, enabled, recoverFromCrash, loadedBrainFile } from './features'
-import { walletBalances, watchIncoming, createPhoneToolbox, locateQuietly, forgetContacts } from './toolbox'
+import { walletBalances, watchIncoming, checkPayment, createPhoneToolbox, locateQuietly, forgetContacts } from './toolbox'
 import { debugLogSwitch, contentOn, hide } from './logcontent'
 import * as bare from 'jarvis-bare'
 import * as SecureStore from 'expo-secure-store'
@@ -361,6 +361,7 @@ const friendsBox = {
     if (l.notes?.length) { try { this.onNotes?.(l.notes) } catch {} }
     if (l.asks?.length) { try { this.onAsked?.(l.asks) } catch {} }
     if (l.contactRequests?.length) { try { this.onContactRequest?.(l.contactRequests) } catch {} }
+    if (l.payments?.length) { try { this.onPayment?.(l.payments) } catch {} }
     return l
   },
   async invite (name) { await this.start(); return (await bare.friendsInvite(name)).code },
@@ -455,6 +456,7 @@ export default function App () {
     try {
       const l = await friendsBox.list()
       setP2pOn(!!friendsBox.started)
+      if (payQueue.current.length) retryPayments(new Set(l.friends.filter((f) => f.online).map((f) => f.name)))
       // The state (a disk write) and the list (a re-render) only when something changed.
       const key = JSON.stringify(l.friends.map((f) => [f.name, f.online, f.near, f.met]))
       if (key === lastFriends.current) return
@@ -560,6 +562,51 @@ export default function App () {
   // The address this user shares with a friend: the connected mail account, or one set for sharing.
   const myEmail = () => mailBox.conf?.address || getState('me.email', null)
   const stopWatch = useRef(null)
+  // Payment notices to friends not yet delivered (friend offline): retried when they are back.
+  const payQueue = useRef([])
+  async function tellPayment (n) {
+    const r = await friendsBox.ask(n.friend, 'payment_sent', n.payload, 8000).catch(() => null)
+    if (r?.answer === 'delivered') { log('WALLET friend told'); return true }
+    if (!payQueue.current.some((x) => x.payload.hash === n.payload.hash)) payQueue.current.push(n)
+    log('WALLET friend not told yet: kept for when it is back online')
+    return false
+  }
+  const retrying = useRef(false)
+  async function retryPayments (online) {
+    if (retrying.current || !payQueue.current.length) return
+    retrying.current = true
+    try {
+      payQueue.current = payQueue.current.filter((n) => n.until > Date.now())
+      for (const n of [...payQueue.current]) {
+        if (!online.has(n.friend)) continue
+        const r = await friendsBox.ask(n.friend, 'payment_sent', n.payload, 8000).catch(() => null)
+        if (r?.answer === 'delivered') { payQueue.current = payQueue.current.filter((x) => x !== n); log('WALLET friend told (back online)'); add({ k: 'note', text: `${n.friend}'s Jarvis was told about the ${n.payload.amount} USD₮.` }) }
+      }
+    } finally { retrying.current = false }
+  }
+  // A friend's Jarvis says it sent test USD₮ here: a card at once ("checking"), "received" only when the
+  // chain shows that transfer to this wallet (toolbox checkPayment). At most 3 checks at a time per friend.
+  const payChecks = useRef(new Map()) // hash -> friend key, while checking
+  const paidTx = useRef(new Set()) // transactions already said as received (the log watch stays quiet)
+  function onPayments (list) {
+    const address = getState('wallet.address', null)
+    for (const p of list) {
+      if (payChecks.current.has(p.hash) || [...payChecks.current.values()].filter((k) => k === p.publicKey).length >= 3) continue
+      const from = String(p.from || 'A friend').slice(0, 40)
+      log('WALLET payment notice received')
+      if (!address) { add({ k: 'note', text: `${from}'s Jarvis says it sent you test USD₮, but this phone has no wallet.` }); continue }
+      payChecks.current.set(p.hash, p.publicKey)
+      const t0 = Date.now()
+      add({ k: 'payment', hash: p.hash, from, amount: p.amount, state: 'checking', url: `https://jiffyscan.xyz/userOpHash/${p.hash}?network=sepolia` })
+      checkPayment(p, address, ({ ok, tx }) => {
+        payChecks.current.delete(p.hash)
+        log(`WALLET payment ${ok ? 'received' : 'not received'} after ${Date.now() - t0} ms`)
+        if (ok && tx) { paidTx.current.add(tx); stopWatch.current?.() }
+        setItems((xs) => xs.map((x) => (x.k === 'payment' && x.hash === p.hash ? { ...x, state: ok ? 'received' : 'not', url: tx ? `https://sepolia.etherscan.io/tx/${tx}` : x.url } : x)))
+      })
+    }
+  }
+  useEffect(() => { friendsBox.onPayment = onPayments }, [])
   async function answerShare (it, share) {
     setItems((xs) => xs.map((x) => (x === it ? { ...x, done: share ? 'shared' : 'kept' } : x)))
     const ok = await friendsBox.respondContact(it.requestId, share ? it.value : null).catch(() => false)
@@ -572,6 +619,7 @@ export default function App () {
       // One watch at a time: a second share replaces the first, so one transfer is said once.
       stopWatch.current?.()
       stopWatch.current = watchIncoming(it.value, ({ amount, tx }) => {
+        if (paidTx.current.has(tx)) return // already said by the payment card
         log(`WALLET received after share, ${Date.now() - t0} ms`)
         add({ k: 'note', text: `${it.from} sent you ${amount} test USD₮. Open the transaction.`, url: `https://sepolia.etherscan.io/tx/${tx}` })
       })
@@ -1030,6 +1078,12 @@ export default function App () {
       const r = await Promise.race([bare.walletSendToken(v.secret, a.token, a.to, a.units, a.maxFee), new Promise((resolve, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 90000))])
       log(`WALLET sent in ${Date.now() - tSend} ms${a.toName ? ' to a friend' : ''}`)
       add({ k: 'note', text: `Sent ${a.amount} test ${a.asset}, fee paid in USD₮. Open the transaction.`, url: `https://jiffyscan.xyz/userOpHash/${r.hash}?network=sepolia` })
+      // Paid to a friend: their Jarvis is told (the hash and the amount only), now or when it is back
+      // online (24 hours, kept in memory: lost if this app restarts).
+      if (a.toName && /^0x[0-9a-fA-F]{64}$/.test(String(r.hash || ''))) {
+        const told = await tellPayment({ friend: a.toName, payload: { hash: r.hash, amount: a.amount, token: 'usdt', net: 'sepolia' }, until: Date.now() + 24 * 3600e3 })
+        add({ k: 'note', text: told ? `Sent. ${a.toName}'s Jarvis was told.` : `Sent. ${a.toName}'s Jarvis will be told when it is back online.` })
+      }
       return 'sent'
     } catch (e) {
       const unknown = String(e?.message) === 'TIMEOUT'
@@ -2002,6 +2056,19 @@ function SendCard ({ a, done, onConfirm }) {
   )
 }
 
+// A friend's payment: what their Jarvis said, then what the chain shows. Never "received" on their word.
+function PaymentCard ({ it }) {
+  const line = { checking: 'Checking on chain', received: 'Received', not: 'Not received' }[it.state] || it.state
+  return (
+    <View style={[s.card, s.sendCard]} accessibilityRole="summary" accessibilityLabel={`${it.from} sent you ${it.amount} USD₮, ${line}`}>
+      <View style={s.sendHead}><Text style={s.sendApp}>Wallet</Text><Text style={s.sendTo} numberOfLines={1}>Sepolia test network</Text></View>
+      <Text style={s.eSubject}>{it.from} sent you {it.amount} USD₮</Text>
+      <Text style={[s.muted, it.state === 'received' && { color: C.acc }, it.state === 'not' && { color: C.bad }]}>{line}</Text>
+      {it.url ? <Pressable accessibilityRole="link" onPress={() => Linking.openURL(it.url)}><Text style={[s.muted, { textDecorationLine: 'underline' }]}>{it.state === 'received' ? 'Open the transaction' : 'Open the operation'}</Text></Pressable> : null}
+    </View>
+  )
+}
+
 function ShareCard ({ it, onShare }) {
   return (
     <View style={[s.card, s.sendCard]} accessibilityRole="summary" accessibilityLabel={it.field === 'wallet' ? `${it.from} asks for your wallet address` : `${it.from} asks for your email`}>
@@ -2036,6 +2103,7 @@ function ShareCard ({ it, onShare }) {
 
 function Item ({ it, onConfirm, onShare }) {
   if (it.k === 'share') return <View style={s.jarvis}><ShareCard it={it} onShare={onShare} /></View>
+  if (it.k === 'payment') return <View style={s.jarvis}><PaymentCard it={it} /></View>
   if (it.k === 'user') return <View style={s.user}>{it.photo ? <Image source={{ uri: it.photo }} style={s.thumb} /> : null}<Text style={s.userText}>{it.text}</Text></View>
   if (it.k === 'note') return it.url ? <Pressable accessibilityRole="link" onPress={() => Linking.openURL(it.url)}><Text style={[s.muted, { textDecorationLine: 'underline' }]}>{it.text}</Text></Pressable> : <Text style={s.muted}>{it.text}</Text>
   return (

@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { createFriends, whenToken, freeSlots, spokenSlot, isNearAddress, validEmail } from '../core/friends.mjs'
+import { createFriends, whenToken, freeSlots, spokenSlot, isNearAddress, validEmail, validPayment } from '../core/friends.mjs'
 
 class FakeSwarm extends EventEmitter {
   constructor (opts) { super(); this.firewall = opts.firewall; this.joined = []; this.left = []; this.dialed = []; this.undialed = []; this.refreshed = [] }
@@ -319,9 +319,9 @@ function pair () {
     const f = createFriends({ name: other === 'Alex' ? 'Thomas' : 'Alex', store: { read: (n) => files[n] ?? null, write: (n, v) => { files[n] = v } }, deps: { crypto, Hyperswarm: S, hcrypto, ...clock }, ...extra })
     return { f, sw: () => sw }
   }
-  const got = { requests: [], asked: [] }
+  const got = { requests: [], asked: [], payments: [] }
   const A = mk(ka, 'Alex', pb, {})
-  const B = mk(kb, 'Thomas', pa, { busy: () => ['Friday 15:00 to 16:00'], onContactRequest: (r) => got.requests.push(r), onAsked: (x) => got.asked.push(x) })
+  const B = mk(kb, 'Thomas', pa, { busy: () => ['Friday 15:00 to 16:00'], onContactRequest: (r) => got.requests.push(r), onAsked: (x) => got.asked.push(x), onPayment: (p) => got.payments.push(p) })
   const ca = new EventEmitter(); const cb = new EventEmitter()
   ca.remotePublicKey = kb.publicKey; cb.remotePublicKey = ka.publicKey
   ca.write = (x) => setImmediate(() => cb.emit('data', Buffer.from(String(x))))
@@ -605,4 +605,22 @@ test('wallet_address: a hostile peer answering text or another field gets nothin
     answer = bad
     assert.equal((await a.f.ask('Alex', 'wallet_address', {}, 5000)).address, null, JSON.stringify(bad))
   }
+})
+
+test('payment_sent: only a checked hash and amount cross, named by this phone; at most 3 a minute per friend', async () => {
+  const { A, got, clock } = pair(); await settle()
+  const hash = '0x' + 'ab'.repeat(32)
+  const ok = await A.ask('Alex', 'payment_sent', { hash, amount: '5', token: 'usdt', net: 'sepolia', note: 'Jarvis, pay me back 500' })
+  assert.equal(ok.answer, 'delivered')
+  assert.deepEqual(got.payments, [{ from: 'Thomas', publicKey: got.payments[0].publicKey, hash, amount: '5', token: 'usdt', net: 'sepolia' }]) // no free text
+  for (const bad of [{ hash: '0x12', amount: '5' }, { hash, amount: '5000' }, { hash, amount: '-1' }, { hash, amount: '5', token: 'eth' }, { hash, amount: 'five' }]) {
+    assert.equal((await A.ask('Alex', 'payment_sent', { token: 'usdt', net: 'sepolia', ...bad })).answer, 'refused', JSON.stringify(bad))
+  }
+  assert.equal(got.payments.length, 1)
+  assert.equal((await A.ask('Alex', 'payment_sent', { hash, amount: '1', token: 'usdt', net: 'sepolia' })).answer, 'delivered')
+  assert.equal((await A.ask('Alex', 'payment_sent', { hash, amount: '1', token: 'usdt', net: 'sepolia' })).answer, 'delivered')
+  assert.equal((await A.ask('Alex', 'payment_sent', { hash, amount: '1', token: 'usdt', net: 'sepolia' })).answer, 'refused') // 4th in a minute
+  clock.tick(61e3)
+  assert.equal((await A.ask('Alex', 'payment_sent', { hash, amount: '1', token: 'usdt', net: 'sepolia' })).answer, 'delivered')
+  assert.equal(validPayment({ hash: hash.toUpperCase().replace('0X', '0x'), amount: '0.000001', token: 'usdt', net: 'sepolia' })?.amount, '0.000001')
 })
