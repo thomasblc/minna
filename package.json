@@ -1,9 +1,9 @@
 {
-  "name": "qvac-jarvis",
+  "name": "minna",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Jarvis: a fully local voice assistant on the Mac. TranscribePsy hears, BotPsy picks and calls tools, VisionPsy looks at the screen and photos, Supertonic speaks.",
+  "description": "Minna (prototype name: Jarvis): an open-source voice agent that runs on the device. TranscribePsy hears, BotPsy picks and calls tools, VisionPsy looks at the screen and photos, Supertonic speaks.",
   "scripts": {
     "start": "node server.js",
     "eval": "node eval/run.mjs",
