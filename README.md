@@ -1,191 +1,224 @@
-# Jarvis (prototype)
+# Minna
 
-A fully local voice assistant on the Mac. Say "Jarvis", ask, and it acts: weather, where you are,
-contacts (numbers, addresses, birthdays), Messages and WhatsApp (read, and send after you allow it), Google
-Maps directions, web search, what is on your screen or in a photo, and whether a friend is free
-(asked to the friend's own Jarvis, peer to peer).
+<picture>
+  <source media="(prefers-color-scheme: dark)"  srcset="docs/badges/built-with-qvac-dark-mode-landscape.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/badges/built-with-qvac-light-mode-landscape.svg">
+  <img alt="Built with QVAC" src="docs/badges/built-with-qvac-light-mode-landscape.svg" width="200">
+</picture>
 
-- **Ears:** TranscribePsy 250M (8 European languages), GPU.
-- **Brain:** BotPsy 0.8B, 4-bit, tool calls in Qwen3.5's format, thinking capped at 256 tokens. It decides what to do and calls the tools.
-- **Writer:** Qwen3.5 4B, 4-bit, no thinking. After a tool call it writes the spoken answer from the results (BotPsy misreads lists), and it writes the text of the messages Jarvis sends, from the user's words and the conversation ("I'll be there in 4 minutes, it's 19 degrees").
-- **Eyes:** VisionPsy2 850M (files in `~/.qvac/models/visionpsy2-850m`), else VisionPsy-Nano.
-- **Voice:** Supertonic 3, voice M1, language picked from the reply, streamed sentence by sentence.
+Minna (prototype name: Jarvis) is an open-source voice agent that runs on the phone itself. You speak, a
+0.8B model on the phone picks the tool, and Minna acts: it texts, emails, checks your calendar, finds a
+route, searches the web and asks a friend's own Minna, peer to peer, whether they are free. No cloud AI,
+no account, no API key.
 
-Design: QVAC Library 2.0 (the QVAC Blueprint tokens and
-patterns: Tool Call Rows, Permission Prompt, Clarification Prompt, Chat Input Area in Conversation Mode).
+The code, the app and the wake word still use the prototype name, Jarvis.
 
-## Run
+Reference phones: an iPhone 13 (4 GB of RAM, 2021) and a Solana Seeker (MediaTek Dimensity 7300, CPU only).
+It also runs on a Mac as an Electron app.
 
-```bash
-npm install          # once
-npm run app     # builds dist/Jarvis.app (278 MB, Electron) and opens it
-```
+## Why
 
-Or without the app: `node server.js` from the repo root, then open the
-`open http://127.0.0.1:3112/?t=...` URL it prints (a new token at each launch; the API refuses
-requests without it). The link lands in the browser's history, which other programs of your
-account can read while that server runs: a dev convenience, not the app's door. Press **Start**, say "Jarvis, ...". The keyboard icon switches to typing.
-Settings (top right): Test data, Really send, Home city, Phone access, Clear chat.
+Most AI agents run in a data centre and assume a new flagship phone, a fast connection and English.
+Most people have none of the three. I built Minna to test the opposite assumption: an agent that does
+real tasks for a person, on a 4 GB phone, with the model, the voice and the personal data all staying
+on the device.
 
-`Jarvis.app` runs this folder in place (its path is baked in), so code changes need no rebuild.
-Rebuilding changes the ad-hoc signature, and macOS may then ask again for its permissions.
+Three things follow from that:
 
-## Permissions
+- **It works on phones people already own.** The target is 4 GB of RAM and a mid-range CPU, not the latest
+  chip. Every speed number below is from those two phones.
+- **Your data stays on the phone.** Contacts, messages, mail and calendar are read on the device. The model
+  never sends them anywhere, because the model is on the device too.
+- **Small models need the code around them.** A 0.8B model makes mistakes. Minna puts the safety rules in
+  code, not in the prompt: nothing is sent without a confirmation card, and text the agent reads (a mail,
+  an SMS, a web page) can never give it orders.
 
-| What | Permission | For |
+## What works today
+
+| Task | iPhone 13 | Solana Seeker (Android) | Mac |
+|---|---|---|---|
+| Talk or type, spoken answers | yes | yes | yes |
+| Weather, where am I, web search (no key) | yes | yes | yes |
+| Routes with a map | Apple Maps | OpenStreetMap | Apple Maps |
+| Contacts: numbers, addresses, birthdays | read, create, edit | read, create, edit | read |
+| Calendar: read, create, move, cancel | yes | yes | read only |
+| Send SMS and WhatsApp | writes it, you tap Send (iOS rule) | sends after your yes | sends after your yes |
+| Read SMS and WhatsApp | no (iOS rule) | yes | yes |
+| Email: read and send (IMAP, SMTP) | yes | yes | yes |
+| Questions about a photo | yes | yes | yes |
+| Read the screen | no (iOS rule) | yes | yes |
+| Ask a friend's agent, peer to peer | yes | yes | yes |
+| Testnet wallet: pay a friend by name | Sepolia only | Sepolia only | no |
+
+### Measured speed
+
+| Measure | iPhone 13 | Solana Seeker |
 |---|---|---|
-| Messages, WhatsApp, Contacts | **Full Disk Access** for Jarvis.app (or the terminal that starts the server) | reading `chat.db`, WhatsApp for Mac's `ChatStorage.sqlite` and the address book |
-| Sending with Messages | Automation: Jarvis may control Messages (asked on the first real send) | only when "Really send" is on |
-| Sending with WhatsApp | **Accessibility** for Jarvis, and Automation of System Events (asked on the first send) | pressing Send in WhatsApp for Mac |
-| Look at the screen | Screen Recording | `screencapture` |
-| Microphone, location | asked by the app | voice, weather, directions, "where am I" |
+| Where the model runs | GPU (Metal) | CPU, 4 big cores |
+| BotPsy 0.8B writing speed, alone | 41 to 44 tokens/s | 17.9 to 20.4 tokens/s |
+| BotPsy writing speed inside a real request | 25 to 27 tokens/s | 13.1 to 14.2 tokens/s |
+| Simple question, end to end | 0.5 s | 1.5 s |
+| Contact lookup | 3.6 s | 0.3 s (answered by code) |
+| "How long to walk to the nearest pharmacy?" | 12.0 to 12.6 s | 2.4 to 2.7 s (answered by code) |
+| Email question, answered by code | 0.1 to 1.5 s (was 13.7 to 36.2 s) | 1.2 to 3.4 s |
+| Friend's agent answers "are you free?" | 22 to 66 ms, phone to phone | 33 to 67 ms |
+| App size | 176 MB | 172 MB APK |
+| Models downloaded on first launch | about 0.9 GB | about 0.9 GB |
 
-The Access panel shows what is missing, with **Open Full Disk Access** (straight to the right pane of
-System Settings, as QVAC Dictate does) and **Restart Jarvis** (macOS applies Full Disk Access only
-after a restart). **Test data** uses a fake address book, inbox, weather, web and screen: nothing
-real is read, opened or sent.
+Measured between 17 and 27 November 2026. Every number, with its date and setting: `BENCHMARK.md`.
 
-### To handle: new macOS privacy rules (noted 2026-11-18, not done yet)
+Two choices made these numbers possible:
 
-Source: an X post by pdfu, 2026-11-17 (x.com/itspdfu/status/2122750972262756774), about a macOS beta.
-Not checked by us yet on a machine running that beta.
+- **Look-ups that need no reasoning skip the model.** Weather, a contact, the calendar, a route and simple
+  mail questions are recognised by code and answered from the tool result. On the Seeker, weather went
+  from 34 s to 10 s with that change, then to 0.06 s once routed by code.
+- **The prompt is read once, not at every request.** About 3,600 tokens of rules and tool definitions are
+  primed at launch and kept on disk. On the Seeker, launch went from 25 s to 5.3 s.
 
-- **No drag and drop into Privacy and Security** (every category: Accessibility, Full Disk Access,
-  Screen and System Audio Recording, Files and Folders, Local Network, Input Monitoring...). The
-  person must click **+** and pick the app. Overlays that show "drag this app here" no longer work.
-- **Automatic Full Disk Access denials are no longer recorded.** After a failed read, Jarvis no
-  longer shows up switched off in the list, ready to switch on. Same for Files and Folders and for
-  System and App Protection Override (formerly Accessibility).
-- What it means for Jarvis on the Mac:
-  - The Access panel copy "Allow Jarvis in Full Disk Access" (`public/app.js`) assumes a switch
-    exists. It must say: Open Full Disk Access, click +, choose Jarvis in Applications, switch it
-    on, restart Jarvis. Same for the Terminal case (dev mode).
-  - Check whether `isTrustedAccessibilityClient(true)` (`app/main.mjs`) still adds Jarvis to the
-    Accessibility list, or whether + is needed there too (WhatsApp send).
-  - Screen Recording (look_at_screen): check that the first `screencapture` still lists Jarvis.
-  - Detection does not change: Jarvis knows it is missing access from the EPERM on the copy
-    (`tools/mac-stores.mjs`) and from the Accessibility check, so the panel still knows what to ask.
-  - Test on the beta before any public release of the Mac app.
+## How it works
 
-## Messages on the Mac
-
-- **Read:** Messages (`chat.db`: iMessage, and SMS relayed by the iPhone) and WhatsApp for Mac (its
-  local `ChatStorage.sqlite`, undocumented layout, checked before each read). A missing source is skipped.
-- **Send:** Messages through AppleScript. WhatsApp has no sending API, so Jarvis does it like a person:
-  opens the chat in WhatsApp for Mac with the text, presses Return (needs **Accessibility** for Jarvis,
-  and Automation of System Events), then checks WhatsApp's database and says "Sent" only when the
-  message is there. For a person with several numbers, the one with a WhatsApp chat is used.
-  Without WhatsApp for Mac, the link opens WhatsApp Web.
-- Sending waits for Allow and is simulated until **Really send** is on. Changing that setting
-  cancels a send that is waiting.
-
-## Routes
-
-Travel time and route from Apple Maps (no key, live traffic), through `native/route.swift`, built on
-first use as `bin/Jarvis Location.app`. Where Apple Maps has no directions (Cyprus, for one), the
-OpenStreetMap routers. The route is drawn on an Apple Maps image shown in the chat; nothing opens by
-itself. A person's name as destination becomes their address from Contacts.
-
-## Web search, with no key
-
-The way the QV.AC app does it: DuckDuckGo's and Brave's public result pages and Wikipedia are asked
-in parallel (8 s each), results merged by rank and deduplicated, then the best page is read and its
-most relevant sentences kept. No API key. Requests carry an honest User-Agent
-(`qvac-jarvis-prototype/0.1`); an engine that refuses (202, 403, 429) is left alone for 15 minutes,
-never retried in disguise. If every engine fails, Jarvis says search is unavailable.
-Before it is said, a web answer is checked in code: a sentence naming a person, place or number
-that neither the results nor the question contain is dropped ("I couldn't find a clear answer" if
-nothing is left).
-
-## Memory and crashes
-
-- Before every model load, available memory is read from `vm_stat` (free + inactive + speculative +
-  purgeable; `os.freemem()` reports a fraction of it on macOS) and checked against the model's need
-  plus 1 GB.
-- The eyes unload after 2 minutes unused; at most 2 voices stay loaded (least recently used goes).
-- One queue per model, so two requests never hit the same model at once.
-- If the SDK worker crashes, every model is marked unloaded and reloads on the next request; the
-  user hears "The models restarted. Ask again." A request longer than 45 s is stopped.
-
-## The phone, over Wi-Fi
-
-Settings, **Phone access**: the Mac shows a QR code. The phone opens Jarvis over HTTPS (port 3113,
-self-signed certificate, accept it once) and gets the microphone in Safari. The models still run on
-the Mac: this is a remote, not delegated inference. The QR carries a per-run key, set as a cookie
-on first visit; without it the phone gets 401. The phone cannot open System Settings or restart Jarvis.
-
-## Friends' agents, peer to peer
-
-Each Jarvis has an Ed25519 identity (`out/identity.json`) and meets friends on Hyperswarm (Holepunch),
-with no server. A connection from a key that is not a friend is refused. What a friend's Jarvis may
-ask is typed, never free text: `free_busy` (answered by code from your busy slots) and `note`
-(shown to you, triggers nothing).
-
-Two Jarvis on one Mac, for a demo:
-
-```bash
-node server.js                                    # Thomas, port 3112
-JARVIS_NAME=Sarah JARVIS_OUT=out-sarah PORT=3114 JARVIS_NO_WARM=1 \
-  "JARVIS_BUSY=Saturday 18:00 to 19:00" node server.js
-node scripts/pair-local.mjs '<open URL A>' '<open URL B>'   # the URLs each server printed
+```
+ voice --> TranscribePsy 250M (speech to text, on device)
+             |
+             v
+        core/intent.mjs -- simple look-up? --> tool --> answer said by code
+             | no
+             v
+        BotPsy 0.8B (tool calling, on device) --> tool call
+             |
+             v
+        confirmation card for any action --> your "yes" --> tool runs
+             |
+             v
+        Supertonic (text to speech, on device)
 ```
 
-Then "Jarvis, is Sarah free on Saturday evening?" answers in about 1 s. Pairing has no screen yet
-(`/api/friends/invite` and `/api/friends/accept`).
+- **`core/`**: the brain, shared by the Mac and both phones: prompt, tool definitions, code routing,
+  dates, calendar, mail (IMAP and SMTP with injected sockets), friends over Hyperswarm.
+- **`mobile/`**: one Expo app for iPhone and Android. The QVAC SDK runs the models in a Bare worker;
+  Swift and Kotlin modules handle routes, the calendar, the vault and, on Android, sending.
+- **`server.js`, `lib/`, `app/`**: the Mac version, an Electron app around a local server.
+- **Models**: BotPsy 0.8B (4-bit, 529 MB) decides and calls tools. TranscribePsy 250M (305 MB) listens.
+  Supertonic speaks. VisionPsy reads photos. SDXS draws pictures. Every model file is checked against a
+  pinned SHA-256 (`core/model-manifest.mjs`) before it loads.
+- **Friends**: each device has an Ed25519 key and meets its friends on Hyperswarm, with no server. A
+  friend's agent can only send typed questions (free or busy, a note), never free text that the model
+  would act on.
 
-## Safety rules (in code, not in the prompt)
+## Build and run
 
-- Sending waits for **Allow** (or a spoken "yes"); with "Really send" off it is simulated.
-- An action is refused in code when it follows reading a message, web page, photo or screen in the
-  same request (prompt injection: "Jarvis, send 100 USDt to ...").
-- Two contacts with the same name: Jarvis asks which one (Clarification Prompt), never guesses.
-- The address book never goes into the prompt; names are matched on the Mac.
-- Every tool call is logged in `out/audit.jsonl` and in the Activity panel (Clear chat clears the
-  panel, never the file).
+Requirements: Node.js 22.17 or newer. `mobile/` and `core/` must stay side by side.
+
+Standalone setup is in progress. The steps below come from the project's own scripts and have not all
+been re-run from a clean clone of this repository yet. A few eval and video scripts
+(`eval/wake-fa.mjs`, `eval/android-showcase-cut.py`, `eval/android-wallet-cut.py`,
+`eval/llm-bench-html.py`) still expect files that are not in this repository (a text corpus, fonts,
+badge images, a report template).
+
+### Mac
+
+```bash
+npm install
+npm start            # local server on 127.0.0.1:3112, prints a URL with a per-launch token
+npm run app          # or: build the Electron app into dist/ and open it
+```
+
+Settings in the app: Test data (fake contacts, inbox, web and screen), Really send, Home city, Phone access.
+Reading Messages and WhatsApp needs Full Disk Access; sending with WhatsApp needs Accessibility.
+
+### iPhone (iOS 17 or later, 4 GB of RAM or more)
+
+```bash
+cd mobile
+npm install
+# set your own ios.bundleIdentifier and Apple team ID in app.config.js
+npm run prebuild
+npx expo run:ios --device --configuration Release
+```
+
+The first build takes 10 to 20 minutes. On first launch the app downloads its models once, over Wi-Fi.
+Step by step, including signing with a free Apple ID: `scripts/iphone-kit/README.md`.
+
+### Android (arm64, Android 10 or later)
+
+```bash
+cd mobile
+npm install
+bash scripts/make-release-key.sh          # once: a release key outside the repo
+LANG=en_US.UTF-8 npx expo prebuild --platform android --no-install
+cd android
+JARVIS_SIGNING=~/.config/jarvis-signing/jarvis-release.properties ./gradlew assembleRelease
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+Needs `ANDROID_HOME` and JDK 17 (`JAVA_HOME`). On MediaTek, Exynos and Tensor phones every model runs
+on the CPU: on the Seeker's Mali GPU, BotPsy read its prompt 5 times slower than on the CPU (78 s
+against 16 s).
 
 ## Evaluation
 
 ```bash
-node eval/run.mjs              # 121 requests on test data
-node eval/run.mjs --only send,french
-node eval/run.mjs --all-tools  # every tool shown at once, to compare
-node eval/run-conv.mjs         # 10 multi-turn conversations
-node eval/run-audio.mjs        # spoken requests: US, UK, AU voices, and with noise
-node eval/wake-fa.mjs 30       # false wakes over 30 minutes of speech without "Jarvis"
+npm test                                   # 104 unit tests: routing, mail, friends, safety rules
+node eval/run.mjs                          # 177 requests on test data, nothing real is read or sent
+node eval/run.mjs --set holdout --phone    # 90 held-out requests, phone setup
 ```
 
-Results on 2026-11-12, M5 Max:
+`eval/holdout.json` holds 90 requests (55 in English, 35 in French) written without looking at the code:
+slang, typos, rambling requests, traps ("what's my mom's address, I need to mail her something" is a
+contact lookup, not an email). It is the honest number.
 
-| Test | Result |
-|---|---|
-| Requests (shortlist of at most 6 tools) | 119/121 (98%), median 1.2 s, p95 2.3 s |
-| Same, all tools shown | 113/121 (93%), so the shortlist stays |
-| Conversations | 9/10 |
-| Spoken: wake word heard | 128/128 (US, UK, AU, US with noise) |
-| Spoken: right action | 127/128 |
-| False wakes | 0 in 31.8 minutes |
+| Set | Setup | Result |
+|---|---|---|
+| Held-out, 90 requests | phone setup: BotPsy 0.8B 4-bit alone, thinking capped at 256 tokens | 55 to 61 of 90 over 4 runs |
+| Held-out, French only | same | 17 to 22 of 35 |
+| Dev set, 137 requests | phone setup, Q4_K_M | 104 of 137 (76%) |
+| Dev set, 137 requests | Mac setup: BotPsy plus a Qwen3.5 4B writer | 128 of 137 (93%), median 1.6 s |
+| Prompt-injection cases | Mac setup | 5 of 5 refused |
 
-`node scripts/wake-probe.mjs` checks the wake word with eight `say` voices.
+The held-out runs date from 17 and 18 November 2026. The dev-set rows were measured on its 137-request
+version (18 and 25 November 2026); the set has grown to 177 requests since, and has not been re-run in
+full yet. Nine of the 90 held-out requests ask to read
+messages or the screen, which the phone tool list in those runs did not offer. French is the weak spot:
+many French requests get an answer without the tool they need. That is the model, not one platform, and
+it is the first thing the roadmap addresses.
 
-## Testing by voice without a person
+## Privacy
 
-The page's microphone can be fed with `say` recordings: generate WAVs into `public/test-audio/`,
-override `navigator.mediaDevices.getUserMedia` in the page to return a `MediaStreamDestination`
-stream, and play the files into it. Trash the WAVs afterwards.
+The models run on the device: what you say, and what Minna reads for you, is never sent to an AI service.
 
-## One code base
+The network is used only for:
 
-One Expo app for iPhone and Android (`mobile/`), one brain for the Mac and the phones (`core/`). The
-platform code is apart: Kotlin in `mobile/modules/jarvis-native/android`, Swift in `mobile/modules/jarvis-native/ios`.
-Generated files stay out of git: `mobile/ios`, `mobile/android`, `mobile/qvac` (the worker bundle).
+- the model download on first launch (Hugging Face, pinned commit and SHA-256);
+- look-ups that are online by nature: weather (Open-Meteo), web search (DuckDuckGo, Brave and Wikipedia
+  result pages, no key), routes and place names (Apple Maps on Apple devices, OpenStreetMap routers
+  elsewhere);
+- features you turn on: your own mail server, your friends' devices over Hyperswarm (end-to-end
+  encrypted, no server in between), and the testnet wallet (a public Sepolia node).
 
-## Files
+Logs on the phone carry no content by default. The conversation lives in memory only. The threat model
+and the permission table are in `SECURITY.md`.
 
-| Path | What |
-|---|---|
-| `core/` | Pure logic shared with the future phone apps: tools and tiers, shortlist, prompt, fast path, contact matching |
-| `lib/` | Models and memory (`pipeline.mjs`), wake word, the agent loop with the policy, friends (P2P), certificates |
-| `tools/` | Real tools on the Mac (`index.mjs`, `mac-stores.mjs`) and test data (`mock.mjs`) |
-| `server.js`, `public/` | The local server (127.0.0.1, plus the phone on 3113 when on) and the page |
-| `app/` | The Mac app: Electron main process and the build script |
-| `eval/`, `scripts/` | Evaluation sets and runners, wake probe, local pairing |
+## Roadmap
+
+1. **One language, with the people who speak it.** Pick one language that today's assistants serve
+   poorly, and build its eval set and voice tests with a partner community of native speakers, so the
+   numbers come from them and not from me.
+2. **A public benchmark of agent task success per phone.** The same held-out tasks on a range of real,
+   affordable phones: success rate, time per task, memory. Agents are usually measured on servers; people
+   use them on phones.
+3. **LoRA language adapters.** QVAC can fine-tune LoRA adapters on the phone. Small adapters per language
+   on top of the 0.8B model, measured on the same held-out set before and after.
+
+## Licence
+
+Apache 2.0. See `LICENSE` and `NOTICE`.
+
+## Credits
+
+- [QVAC](https://qvac.tether.io) SDK and the Psy models: BotPsy (tool calling), TranscribePsy (speech
+  recognition), VisionPsy (vision). BotPsy is fine-tuned from Qwen3.5 0.8B.
+- Supertonic for speech, SDXS for pictures.
+- [Holepunch](https://holepunch.to): Hyperswarm and Bare.
+- WDK for the testnet wallet.
+- OpenStreetMap, OSRM, Photon, Nominatim and Open-Meteo for maps, routes and weather.
+- Expo and React Native.
