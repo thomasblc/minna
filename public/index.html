@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Jarvis</title>
-<link rel="icon" href="assets/qvac-favicon.svg">
+<title>Minna</title>
+<link rel="icon" href="assets/minna-icon.svg">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -41,8 +41,8 @@
 </svg>
 
 <header class="top">
-  <img class="logo" src="assets/qvac-favicon.svg" alt="" width="24" height="24">
-  <h1>Jarvis</h1>
+  <img class="logo" src="assets/minna-icon.svg" alt="" width="24" height="24">
+  <h1>Minna</h1>
   <ul class="models" id="models" aria-label="Models on this Mac"></ul>
   <button class="icon-btn" id="settings-btn" aria-label="Settings" title="Settings"><svg><use href="#i-settings"/></svg></button>
 </header>
@@ -78,8 +78,8 @@
         <form class="kb" id="type-form" autocomplete="off">
           <label class="icon-btn" for="photo-input" title="Add photo" aria-label="Add photo"><svg><use href="#i-add"/></svg></label>
           <input type="file" id="photo-input" accept="image/jpeg,image/png,image/webp" hidden>
-          <label class="sr" for="type">Message Jarvis</label>
-          <input id="type" placeholder="Message Jarvis" maxlength="500">
+          <label class="sr" for="type">Message Minna</label>
+          <input id="type" placeholder="Message Minna" maxlength="500">
           <button class="icon-btn" type="button" id="to-voice" aria-label="Start voice conversation" title="Voice"><svg><use href="#i-wave"/></svg></button>
           <button class="send" type="submit" aria-label="Send"><svg><use href="#i-up"/></svg></button>
         </form>
@@ -94,7 +94,7 @@
       <button class="btn secondary small" id="grant" hidden>Open Full Disk Access</button>
       <button class="btn secondary small" id="grant-ax" hidden>Open Accessibility</button>
       <button class="btn secondary small" id="allow-location" hidden>Allow location</button>
-      <button class="btn secondary small" id="relaunch" hidden>Restart Jarvis</button>
+      <button class="btn secondary small" id="relaunch" hidden>Restart Minna</button>
     </div>
     <h2 class="label" id="friends-label" hidden>Friends</h2>
     <ul class="access" id="friends"></ul>
@@ -142,7 +142,7 @@
       <h3 id="h-phone">Phone</h3>
       <label class="switch" id="phone-row"><span>Phone access</span><input type="checkbox" id="set-phone"></label>
       <div class="phone" id="phone" hidden>
-        <div class="qr" id="phone-qr" aria-label="QR code to open Jarvis on a phone"></div>
+        <div class="qr" id="phone-qr" aria-label="QR code to open Minna on a phone"></div>
         <p class="secondary">Scan with the iPhone camera, same Wi-Fi</p>
       </div>
     </section>

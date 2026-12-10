@@ -16,7 +16,7 @@ let current = null // the System Message block being written
 let line = Promise.resolve()
 
 // ---- Chat Input Area: status words ----------------------------------------------------------------
-const WORDS = { off: 'Microphone off', sleep: 'Say “Jarvis”', listening: 'Listening…', thinking: 'Thinking…', speaking: 'Jarvis is speaking…', waiting: 'Waiting for your answer' }
+const WORDS = { off: 'Microphone off', sleep: 'Say “Jarvis”', listening: 'Listening…', thinking: 'Thinking…', speaking: 'Minna is speaking…', waiting: 'Waiting for your answer' }
 function setStatus (s) {
   status = s
   const area = $('input-area')
@@ -36,22 +36,22 @@ async function refresh () {
   let r
   try { r = await fetch('/api/state') } catch { return }
   // A server started again has a new launch token: this tab's cookie is from the old one.
-  if (r.status === 403) { showError('This page has no key for this Jarvis: open the link Jarvis printed when it started.'); return }
+  if (r.status === 403) { showError('This page has no key for this Minna: open the link Minna printed when it started.'); return }
   try { S = await r.json() } catch { return }
   $('models').replaceChildren(...Object.entries(MODEL_NAMES).map(([k, name]) => { const li = el('li', null, name); li.dataset.s = S.models[k]; li.title = `${S.labels[k]}: ${S.models[k]}`; return li }))
   const A = { ok: 'Ready', home: S.settings.homeCity, 'needs-fda': 'Needs access', 'needs-ax': 'Needs access', error: 'Not found', test: 'Test data', off: 'Off', 'not-installed': 'Not installed' }
   const rows = [['Messages', S.access.messages], ['WhatsApp', S.access.whatsapp || 'test'], ['Contacts', S.access.contacts], ['Email', S.settings.testData ? 'test' : S.mail?.connected ? 'ok' : 'off'], ...(S.access.control && S.access.control !== 'unknown' ? [['Control apps', S.access.control]] : []), ['Location', S.settings.testData ? 'test' : (location || S.located) ? 'ok' : S.settings.homeCity ? 'home' : 'off'], ['Photo', S.photo ? 'ok' : 'off']]
   $('access').replaceChildren(...rows.map(([name, st]) => {
     const li = el('li'); const s = el('span', 'st', A[st] || st); s.dataset.s = st
-    if (st === 'needs-ax') s.title = 'Allow Jarvis in Accessibility, so it can press Send in WhatsApp'
-    if (st === 'needs-fda') s.title = S.app ? 'Allow Jarvis in Full Disk Access, then restart it' : 'Allow the app that runs Jarvis (Terminal) in Full Disk Access'
+    if (st === 'needs-ax') s.title = 'Allow Minna in Accessibility, so it can press Send in WhatsApp'
+    if (st === 'needs-fda') s.title = S.app ? 'Allow Minna in Full Disk Access, then restart it' : 'Allow the app that runs Minna (Terminal) in Full Disk Access'
     li.append(el('span', null, name), s); return li
   }))
   // Friends' Jarvis, reached peer to peer: online when a direct connection is open.
   $('friends-label').hidden = !(S.friends || []).length
   $('friends').replaceChildren(...(S.friends || []).map((f) => {
     const li = el('li'); const s = el('span', 'st', f.online ? 'Online' : 'Offline'); s.dataset.s = f.online ? 'ok' : 'off'
-    li.append(el('span', null, `${f.name}'s Jarvis`), s); return li
+    li.append(el('span', null, `${f.name}'s Minna`), s); return li
   }))
   // Messages and Contacts need Full Disk Access: one button to the right pane, one to restart.
   const needs = [S.access.messages, S.access.contacts, S.access.whatsapp].includes('needs-fda')
@@ -265,7 +265,7 @@ const ROWS = {
   web_search: ['search', (a) => `Searching the web for ${a.query}`, (a) => `Searched the web for ${a.query}`, () => "Couldn't search the web"],
   look_at_screen: ['screen', () => 'Looking at your screen', () => 'Looked at your screen', () => "Couldn't look at your screen"],
   look_at_photo: ['photo', () => 'Looking at your photo', () => 'Looked at your photo', () => "Couldn't look at your photo"],
-  ask_friend_availability: ['person', (a) => `Asking ${a.friend}'s Jarvis, peer to peer`, (a) => `Asked ${a.friend}'s Jarvis, peer to peer`, (a) => `Couldn't reach ${a.friend}'s Jarvis`]
+  ask_friend_availability: ['person', (a) => `Asking ${a.friend}'s Minna, peer to peer`, (a) => `Asked ${a.friend}'s Minna, peer to peer`, (a) => `Couldn't reach ${a.friend}'s Minna`]
 }
 function callRow (ev, state) {
   const r = ROWS[ev.name] || ['search', () => ev.name, () => ev.name, () => ev.name]
@@ -446,10 +446,10 @@ function permissionCard (p) {
   row.append(icon('pause'), el('span', null, `Waiting for your OK to ${p.app === 'mail' ? 'email' : 'message'} ${p.to}`))
   const card = el('div', 'prompt'); card.setAttribute('role', 'group'); card.setAttribute('aria-label', 'Permission')
   if (p.app === 'mail') {
-    card.append(el('p', 'title', `Jarvis wants to email ${p.to}`))
+    card.append(el('p', 'title', `Minna wants to email ${p.to}`))
     if (p.subject) card.append(el('p', 'subject', p.subject))
     const body = el('p', 'body', p.text); body.dataset.content = ''; card.append(body)
-  } else card.append(el('p', 'title', `Jarvis wants to send ${p.to} this ${p.app === 'whatsapp' ? 'WhatsApp message' : 'message'}: “${p.text}”`))
+  } else card.append(el('p', 'title', `Minna wants to send ${p.to} this ${p.app === 'whatsapp' ? 'WhatsApp message' : 'message'}: “${p.text}”`))
   const skill = el('p', 'skill'); skill.append(icon(p.app === 'mail' ? 'mail' : 'chat'), document.createTextNode(p.app === 'whatsapp' ? 'WhatsApp' : p.app === 'mail' ? 'Mail' : 'Messages')); card.append(skill)
   if (!p.real) card.append(el('p', 'mode', 'Test mode: nothing is really sent'))
   const deny = el('button', 'btn secondary small', 'Deny'); const allow = el('button', 'btn primary small', p.app === 'whatsapp' ? 'Allow' : 'Allow')
@@ -466,7 +466,7 @@ function settlePending (yes) {
   const { row, card, to, app } = pending
   pending = null
   const verb = app === 'mail' ? 'email' : 'message'
-  const after = el('p', 'answered', yes === true ? `You allowed Jarvis to ${verb} ${to}` : `You didn't allow it`)
+  const after = el('p', 'answered', yes === true ? `You allowed Minna to ${verb} ${to}` : `You didn't allow it`)
   card.replaceWith(after)
   row.dataset.state = yes === true ? 'Approved' : 'Failed'
   row.querySelector('span').textContent = yes === true ? `${verb === 'email' ? 'Emailed' : 'Messaged'} ${to}` : `Didn't ${verb} ${to}`
@@ -600,7 +600,7 @@ $('allow-location').addEventListener('click', async () => {
   const b = $('allow-location'); b.disabled = true; b.textContent = 'Asking macOS…'
   const r = await post('/api/locate', {}).catch((e) => ({ ok: false, error: e.message }))
   b.disabled = false; b.textContent = 'Allow location'
-  if (!r.ok) { showError('macOS gave no position: allow Jarvis in Location Services.'); post('/api/open-settings', { pane: 'location' }).catch(() => {}) }
+  if (!r.ok) { showError('macOS gave no position: allow Minna in Location Services.'); post('/api/open-settings', { pane: 'location' }).catch(() => {}) }
   refresh()
 })
 // Settings > Location: opens macOS Location Services (Jarvis and Jarvis Location must both be on),

@@ -198,11 +198,11 @@ async function tetherMe (handle) {
   try {
     const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000)
     const r = await fetch(`https://tether.me/.well-known/lnurlp/${encodeURIComponent(user)}`, { signal: ctl.signal }).finally(() => clearTimeout(t))
-    if (r.status === 404) return `There is no Tether Wallet user called ${handle}.`
+    if (r.status === 404) return `There is no wallet user called ${handle}.`
     const j = await r.json().catch(() => null)
-    if (j?.callback) return `${handle} is a Tether Wallet address. Paying it goes over Lightning with real money, which this test wallet does not do yet.`
-    return `${handle} did not answer as a Tether Wallet address.`
-  } catch { return 'tether.me did not answer. Try again in a moment.' }
+    if (j?.callback) return `${handle} is a Lightning wallet address. Paying it goes over Lightning with real money, which this test wallet does not do yet.`
+    return `${handle} did not answer as a wallet address.`
+  } catch { return 'The address service did not answer. Try again in a moment.' }
 }
 
 async function here (ctx) {
@@ -241,11 +241,11 @@ export function forgetContacts () { book = null }
 // named "Jarvis Test ..." may be written. Thomas's real events and contacts are never touched by a test.
 const pimTest = () => getState('pim.test', null)
 async function calendarAccess () {
-  if (!ANDROID) return (await calAccess(true).catch(() => 'denied')) === 'granted' ? null : 'Calendar access is off. Tell the user to allow it for Jarvis in Settings.'
+  if (!ANDROID) return (await calAccess(true).catch(() => 'denied')) === 'granted' ? null : 'Calendar access is off. Tell the user to allow it for Minna in Settings.'
   const P = PermissionsAndroid.PERMISSIONS
   if ((await PermissionsAndroid.check(P.READ_CALENDAR)) && (await PermissionsAndroid.check(P.WRITE_CALENDAR))) return null
   const r = await PermissionsAndroid.requestMultiple([P.READ_CALENDAR, P.WRITE_CALENDAR])
-  return Object.values(r).every((v) => v === 'granted') ? null : 'Calendar access is off. Tell the user to allow it for Jarvis in Settings.'
+  return Object.values(r).every((v) => v === 'granted') ? null : 'Calendar access is off. Tell the user to allow it for Minna in Settings.'
 }
 /** The calendar new events go to: the test one in a test, else the phone's primary writable one. */
 async function targetCalendar () {
@@ -369,7 +369,7 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
     // power), handed over by Android (JarvisVoice.kt). Read once, then forgotten.
     async look_at_screen () {
       const file = ANDROID ? screenshot() : null
-      if (!file) return { text: 'No screen to read: Jarvis sees the screen only when it is opened as the assistant (long press on the power button) from that screen, with "Use screenshot" on in the assistant settings. Tell the user.' }
+      if (!file) return { text: 'No screen to read: Minna sees the screen only when it is opened as the assistant (long press on the power button) from that screen, with "Use screenshot" on in the assistant settings. Tell the user.' }
       try { return await readPicture(file, 'Screen') } finally { dropScreenshot() }
     },
 
@@ -432,7 +432,7 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
         // Counts only (no names, no addresses): what the Sent search was given.
         log(`MAIL sent search: ${recips?.length || 0} contact address(es), name ${toName ? 'yes' : 'no'}, topic ${about ? 'yes' : 'no'}`)
         const got = await mail.read({ sent: true, to: recips, toName, about, limit: 5 })
-        if (got?.noSentBox) return { text: 'This email account has no Sent mailbox Jarvis can read. Tell the user.' }
+        if (got?.noSentBox) return { text: 'This email account has no Sent mailbox Minna can read. Tell the user.' }
         const list = (got || []).map((m) => ({ ...m, at: new Date(m.at) }))
         if (!list.length) { const none = `No sent emails${whom}${about ? ` about ${about}` : ''}.`; return { text: none, ...quick(none) } }
         const clean = (t, n) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, n)
@@ -548,7 +548,7 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
           const r = await asked.get(n)
           const who = String(r.name || n).slice(0, 40)
           if (r.email) { ctx?.onStatus?.(`${who} shared ${r.email}`, true); invitees.push({ name: who, email: r.email }); continue }
-          const why = r.error ? (/wait a minute/.test(r.error) ? `${who}'s Jarvis asked to wait a minute` : `${who}'s Jarvis is not reachable`) : `${who} did not share an email`
+          const why = r.error ? (/wait a minute/.test(r.error) ? `${who}'s Minna asked to wait a minute` : `${who}'s Minna is not reachable`) : `${who} did not share an email`
           ctx?.onStatus?.(why, true)
           missing.push(why); continue
         }
@@ -580,13 +580,13 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       // makes the calendar's server email them (or decline for the user), which the card cannot show.
       const detail = await calEvent(e.eventId).catch(() => null)
       if (!detail) return { text: 'That event could not be read. Tell the user.' }
-      if (detail.mine === false) return { text: `"${e.title}" was made by someone else (${detail.organizer || 'another calendar'}): Jarvis does not change it. Tell the user to answer it in the calendar app.` }
-      if (detail.guests > 0) return { text: `"${e.title}" has ${detail.guests} other guest${detail.guests === 1 ? '' : 's'}: Jarvis does not change it, so nobody gets a message the user did not see. Tell the user to change it in the calendar app.` }
+      if (detail.mine === false) return { text: `"${e.title}" was made by someone else (${detail.organizer || 'another calendar'}): Minna does not change it. Tell the user to answer it in the calendar app.` }
+      if (detail.guests > 0) return { text: `"${e.title}" has ${detail.guests} other guest${detail.guests === 1 ? '' : 's'}: Minna does not change it, so nobody gets a message the user did not see. Tell the user to change it in the calendar app.` }
       const before = { title: e.title, start: e.start, end: e.end, place: e.place, calendar: e.calendar, allDay: e.allDay }
       const after = { ...before }
       if (!cancel) {
         // An all-day event has no hours, and Android keeps it on UTC midnights: not moved by Jarvis (v1).
-        if (newWhen && e.allDay) return { text: `"${e.title}" lasts the whole day: Jarvis does not move all-day events yet. Tell the user to move it in the calendar app.` }
+        if (newWhen && e.allDay) return { text: `"${e.title}" lasts the whole day: Minna does not move all-day events yet. Tell the user to move it in the calendar app.` }
         if (newWhen) {
           const r = resolveWhen(newWhen, { now, minutes: (e.end - e.start) / 60e3 })
           if (r.error) return { text: `When should it move to? "${newWhen}" is not a time. Ask the user.` }
@@ -666,7 +666,7 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       if (r.error) return { text: r.error, error: !/not reachable|did not answer/.test(r.error) }
       const name = String(r.name || friend).slice(0, 40)
       const said = r.slots.length ? `${name} is free ${day} ${r.slots.map(spokenSlot).join(' or ')}.` : `${name} has no free hour ${day} between 9 am and 6 pm.`
-      return { text: `${name}'s Jarvis answered, peer to peer: ${said}`, slots: r.slots, ...quick(said) }
+      return { text: `${name}'s Minna answered, peer to peer: ${said}`, slots: r.slots, ...quick(said) }
     },
 
     async generate_image ({ prompt }) {
@@ -713,7 +713,7 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       const named = /\b(?:on|over|via|sur|par)\s+(ethereum|eth|polygon|matic|arbitrum|plasma|solana|tron|ton|base|optimism|bsc|bnb|avalanche|lightning|bitcoin)\b/i.exec(netWords)?.[1]?.toLowerCase() || (/^(polygon|ethereum)$/i.test(network) ? network.toLowerCase() : null)
       if (named && /^(polygon|matic)$/.test(named)) return no('Polygon has no test USD₮: on the test network, USD₮ goes over Ethereum. Polygon is ready for real USD₮ only.')
       if (named && !/^(ethereum|eth)$/.test(named)) return no(`This wallet sends over Ethereum and Polygon only, not ${named[0].toUpperCase()}${named.slice(1)}.`)
-      if (kind === 'other') return no('Only Tether Wallet tokens can be sent: USD₮, USA₮, XAU₮ and Bitcoin.')
+      if (kind === 'other') return no('Only USD₮, USA₮, XAU₮ and Bitcoin can be sent.')
       if (kind !== 'usdt') return no(`${kind} has no test token here: on the test network, only USD₮ can be sent.`)
       // The address and the amount must be the user's own, from this request or the one just before:
       // a model can change one character, and a message or a page read earlier must never choose where money goes.
@@ -725,13 +725,13 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       const OK = /^(usdt|usd₮|usd|tether|tethers|dollars?|bucks|test)$/i
       for (const m of now.matchAll(/([€$£¥₿]|\b(?:eur|usd|gbp)\b)?\s*(\d[\d.,]*)\s*([^\s\d.,!?;:]+)?/giu)) {
         const before = m[1] || ''; const after = (m[3] || '').replace(/[)"']/g, '')
-        if (/[€£¥₿]|eur|gbp/i.test(before)) return no('Only Tether Wallet tokens can be sent: USD₮, USA₮, XAU₮ and Bitcoin.')
+        if (/[€£¥₿]|eur|gbp/i.test(before)) return no('Only USD₮, USA₮, XAU₮ and Bitcoin can be sent.')
         if (/,\d{3}$/.test(m[2]) && !/^0,/.test(m[2]) && /(^|[^\d,])[1-9]\d?,\d{3}$/.test(` ${m[2]}`) && /\b(envoie|euros?|virgule)\b|[àéè]/i.test(now)) return no(`Is that ${m[2].replace(',', '.')} or ${m[2].replace(',', '')} USD₮? Say it with a dot.`)
         if (!after || OK.test(after) || /^(to|for|please|pour|à|a|au|de|vers|on|in|over|now|right|and|et)$/i.test(after)) continue
         const k = tokenOf(after)
         if (k === 'usdt') continue
         if (k !== 'other') return no(`${k} has no test token here: on the test network, only USD₮ can be sent.`)
-        if (/^(eth|ether|ethers|weth|btc|sats?|usdc|usde|dai|eurt|euros?|eur|sol|matic|pol|bnb|xrp|ada|doge|ton|trx|steth)$/i.test(after) || /^[A-Z]{2,6}$/.test(after)) return no('Only Tether Wallet tokens can be sent: USD₮, USA₮, XAU₮ and Bitcoin.')
+        if (/^(eth|ether|ethers|weth|btc|sats?|usdc|usde|dai|eurt|euros?|eur|sol|matic|pol|bnb|xrp|ada|doge|ton|trx|steth)$/i.test(after) || /^[A-Z]{2,6}$/.test(after)) return no('Only USD₮, USA₮, XAU₮ and Bitcoin can be sent.')
       }
       const tm = [...new Set((words.match(/(?<![\w.@-])[a-z0-9][a-z0-9._-]{0,63}@tether\.me\b/gi) || []).map((x) => x.toLowerCase()))]
       if (tm.length) return no(await tetherMe(tm[0]))
@@ -772,9 +772,9 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
         const tAsk = Date.now()
         const r = await friends.ask(friend, 'wallet_address', {}, 125000).catch(() => ({ error: 'not reachable' }))
         log(`WALLET friend address ${r?.address ? 'shared' : r?.none ? 'none' : 'not shared'} after ${Date.now() - tAsk} ms`)
-        if (r?.none) { ctx?.onStatus?.(`${friend} has no wallet on Jarvis`, true); return no(`${friend} has no wallet on Jarvis.`) }
+        if (r?.none) { ctx?.onStatus?.(`${friend} has no wallet on Minna`, true); return no(`${friend} has no wallet on Minna.`) }
         if (!r?.address) {
-          const why = r?.error ? (/wait a minute/.test(r.error) ? `${friend}'s Jarvis asked to wait a minute.` : `${friend}'s Jarvis is not reachable right now.`) : `${friend} did not share a wallet address.`
+          const why = r?.error ? (/wait a minute/.test(r.error) ? `${friend}'s Minna asked to wait a minute.` : `${friend}'s Minna is not reachable right now.`) : `${friend} did not share a wallet address.`
           ctx?.onStatus?.(why.replace(/\.$/, ''), true)
           return no(why)
         }
@@ -811,7 +811,7 @@ export function createPhoneToolbox ({ mail = null, friends = null } = {}) {
       const myTown = from && pos && ctx.place && String(ctx.place).split(',').some((part) => fold(part).replace(/[0-9]/g, '').trim() === fold(from).trim())
       if (from && (!saidFrom || myTown)) { log(`ROUTE from ${hide(JSON.stringify(from))} ignored (${saidFrom ? 'the town the user is in' : 'not said'})`); from = null }
       const start = from ? addressOf(from)?.address || String(from) : null
-      if (!from && !pos) return { text: 'Location access is off, so the route cannot start from where the user is. Ask the user where they start from, or to allow location for Jarvis.' }
+      if (!from && !pos) return { text: 'Location access is off, so the route cannot start from where the user is. Ask the user where they start from, or to allow location for Minna.' }
       const mapPath = decodeURIComponent(Paths.cache.uri.replace(/^file:\/\//, '')) + `route-${Date.now()}.png`
       const r = await route(to?.address || String(destination), m, start, mapPath, pos)
       const how = { walking: 'On foot', driving: 'By car', transit: 'By public transport' }[m]

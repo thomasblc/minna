@@ -549,7 +549,7 @@ async function setPhone (on) {
       const url = new URL(req.url, `https://${req.headers.host}`)
       const k = url.searchParams.get('k')
       if (k && sameKey(k)) { res.writeHead(303, { 'set-cookie': `k=${KEY}; Path=/; HttpOnly; Secure; SameSite=Strict`, location: '/' }); return res.end() }
-      if (!sameKey(cookieKey(req))) return send(res, 401, { error: 'Scan the QR code on the Mac to open Jarvis here' })
+      if (!sameKey(cookieKey(req))) return send(res, 401, { error: 'Scan the QR code on the Mac to open Minna here' })
       req.phone = true
       return handle(req, res)
     })

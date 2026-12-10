@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-  <string name="jarvis_messages_label">Jarvis messages</string>
-  <string name="jarvis_sender_label">Jarvis WhatsApp send</string>
-  <string name="jarvis_sender_description">Jarvis presses Send in WhatsApp for a message you confirmed in Jarvis, so you do not have to. It acts only in WhatsApp, only right after your yes, and reads nothing else.</string>
-  <string name="jarvis_voice_label">Jarvis</string>
+  <string name="jarvis_messages_label">Minna messages</string>
+  <string name="jarvis_sender_label">Minna WhatsApp send</string>
+  <string name="jarvis_sender_description">Minna presses Send in WhatsApp for a message you confirmed in Minna, so you do not have to. It acts only in WhatsApp, only right after your yes, and reads nothing else.</string>
+  <string name="jarvis_voice_label">Minna</string>
 </resources>

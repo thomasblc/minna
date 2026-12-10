@@ -16,7 +16,7 @@ try {
 // so Expo Go cannot run it). Reference phone: iPhone 13, 4 GB.
 export default {
   expo: {
-    name: 'Jarvis',
+    name: 'Minna',
     slug: 'jarvis',
     version: '0.1.0',
     orientation: 'portrait',
@@ -29,13 +29,13 @@ export default {
       supportsTablet: false,
       entitlements: { 'com.apple.developer.kernel.increased-memory-limit': true },
       infoPlist: {
-        NSMicrophoneUsageDescription: 'Jarvis listens when you hold the button. Speech is turned into text on this iPhone.',
-        NSLocationWhenInUseUsageDescription: 'Jarvis uses your position for the weather and for routes you ask for. It stays on this iPhone.',
-        NSContactsUsageDescription: 'Jarvis finds the people you name, to text them or get their address, and saves a contact after you say yes. Contacts stay on this iPhone.',
-        NSCalendarsFullAccessUsageDescription: 'Jarvis reads your calendar to answer what is planned, and adds or moves events after you say yes. It stays on this iPhone.',
-        NSPhotoLibraryUsageDescription: 'Jarvis reads a photo you pick, on this iPhone. Nothing is uploaded.',
-        NSCameraUsageDescription: 'Jarvis can read a photo you take, on this iPhone. Nothing is uploaded.',
-        NSFaceIDUsageDescription: 'Face ID opens your Jarvis wallet for each payment. The recovery phrase stays on this iPhone.',
+        NSMicrophoneUsageDescription: 'Minna listens when you hold the button. Speech is turned into text on this iPhone.',
+        NSLocationWhenInUseUsageDescription: 'Minna uses your position for the weather and for routes you ask for. It stays on this iPhone.',
+        NSContactsUsageDescription: 'Minna finds the people you name, to text them or get their address, and saves a contact after you say yes. Contacts stay on this iPhone.',
+        NSCalendarsFullAccessUsageDescription: 'Minna reads your calendar to answer what is planned, and adds or moves events after you say yes. It stays on this iPhone.',
+        NSPhotoLibraryUsageDescription: 'Minna reads a photo you pick, on this iPhone. Nothing is uploaded.',
+        NSCameraUsageDescription: 'Minna can read a photo you take, on this iPhone. Nothing is uploaded.',
+        NSFaceIDUsageDescription: 'Face ID opens your Minna wallet for each payment. The recovery phrase stays on this iPhone.',
         LSApplicationQueriesSchemes: ['whatsapp'],
         ITSAppUsesNonExemptEncryption: false
       }

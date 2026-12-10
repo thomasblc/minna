@@ -51,7 +51,7 @@ let server = null
 function createWindow (url) {
   win = new BrowserWindow({
     width: 1280, height: 820, minWidth: 420, minHeight: 560,
-    title: 'Jarvis', backgroundColor: '#161718', show: false,
+    title: 'Minna', backgroundColor: '#161718', show: false,
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false }
   })
   win.once('ready-to-show', () => win.show())

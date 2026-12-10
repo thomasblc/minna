@@ -332,7 +332,7 @@ const friendsBox = {
   },
   /** Settings > Try again: read the key again (a one-off error, or the phone now unlocked). */
   retry () {
-    if (this.offReason === 'unsaved') return Promise.reject(new Error('Restart Jarvis to try again.'))
+    if (this.offReason === 'unsaved') return Promise.reject(new Error('Restart Minna to try again.'))
     this.offReason = null
     return this.start()
   },
@@ -410,7 +410,7 @@ export default function App () {
   const setLook = (v) => { setLookRaw(v); setState('ui.look', v) }
   ;({ C, s } = THEMES[look === 'system' ? (system === 'light' ? 'light' : 'dark') : look])
   const [features, setFeatures] = useState(getStatus())
-  const [items, setItems] = useState(arg('gallery', '') ? galleryItems(arg('gallery')) : crashed ? [{ k: 'note', text: `${FEATURES[crashed].label} was turned off: it stopped Jarvis last time.` }] : [])
+  const [items, setItems] = useState(arg('gallery', '') ? galleryItems(arg('gallery')) : crashed ? [{ k: 'note', text: `${FEATURES[crashed].label} was turned off: it stopped Minna last time.` }] : [])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [photo, setPhoto] = useState(null) // { uri, path } of the photo the next request is about
@@ -577,7 +577,7 @@ export default function App () {
       })
     }
   }
-  useEffect(() => { friendsBox.onNotes = (notes) => { for (const n of notes) { add({ k: 'note', text: `${n.from}'s Jarvis: ${n.text}` }); log(`FRIENDS note received (${hide(n.text)})`) } } }, [])
+  useEffect(() => { friendsBox.onNotes = (notes) => { for (const n of notes) { add({ k: 'note', text: `${n.from}'s Minna: ${n.text}` }); log(`FRIENDS note received (${hide(n.text)})`) } } }, [])
   // The user names the friend (when inviting, or when adding a code): the other Jarvis never
   // chooses the name it is known by here.
   async function inviteFriend () {
@@ -588,7 +588,7 @@ export default function App () {
   async function addFriend () {
     const code = friendCode?.input || ''
     setFriendCode({ ...friendCode, busy: true, error: null })
-    try { const who = await friendsBox.accept(code.trim(), (friendCode?.name || '').trim() || null); setFriendCode(null); add({ k: 'note', text: `${who} added. Their Jarvis connects when both phones are online.` }); setTimeout(refreshFriends, 4000) } catch (e) { setFriendCode({ ...friendCode, busy: false, error: String(e?.message || e) }); showFriendsOff() }
+    try { const who = await friendsBox.accept(code.trim(), (friendCode?.name || '').trim() || null); setFriendCode(null); add({ k: 'note', text: `${who} added. Their Minna connects when both phones are online.` }); setTimeout(refreshFriends, 4000) } catch (e) { setFriendCode({ ...friendCode, busy: false, error: String(e?.message || e) }); showFriendsOff() }
   }
   const [mailForm, setMailForm] = useState(null) // { step, address, password, busy, error, help }
   // As on the Mac: the address first (Jarvis finds the servers and the provider's app password page),
@@ -882,7 +882,7 @@ export default function App () {
   // Clear chat: the conversation on screen, what Jarvis remembers of it, a card waiting for a yes,
   // and Jarvis's log on this phone (jarvis.log). Asked once: it cannot be undone.
   function clearChat () {
-    Alert.alert('Clear chat?', 'The conversation and Jarvis\'s log on this phone are deleted.', [
+    Alert.alert('Clear chat?', 'The conversation and Minna\'s log on this phone are deleted.', [
       { text: 'Keep', style: 'cancel' },
       {
         text: 'Clear',
@@ -1050,7 +1050,7 @@ export default function App () {
     try {
       await startBare()
       const r = await bare.walletCreate()
-      const k = await vaultStore(r.seed, 'Create your Jarvis wallet', `Your ${UNLOCK} will open it for each payment`)
+      const k = await vaultStore(r.seed, 'Create your Minna wallet', `Your ${UNLOCK} will open it for each payment`)
       if (!k?.ok) { setWallet((w) => ({ ...w, busy: false, error: k?.error === 'cancelled' ? 'Cancelled: no wallet was made.' : k?.error })); return }
       setState('wallet.address', r.address)
       log('WALLET created (Sepolia test network)')
@@ -1073,7 +1073,7 @@ export default function App () {
     try {
       await startBare()
       const r = await bare.walletAddress(words)
-      const k = await vaultStore(words, 'Restore your Jarvis wallet', `Your ${UNLOCK} will open it for each payment`)
+      const k = await vaultStore(words, 'Restore your Minna wallet', `Your ${UNLOCK} will open it for each payment`)
       if (!k?.ok) { setWallet((w) => ({ ...w, busy: false, error: k?.error === 'cancelled' ? 'Cancelled.' : k?.error })); return }
       setState('wallet.address', r.address); log('WALLET restored')
       setWallet({ address: r.address, busy: false, error: null, confirmDrop: false, phrase: null, restore: null })
@@ -1109,7 +1109,7 @@ export default function App () {
       // Android: Jarvis presses Send in WhatsApp itself (Accessibility switch), then comes back.
       const r = await sendWhatsApp(action.handle, action.text).catch((e) => `error ${e?.message || e}`)
       log(`WHATSAPP ${r}`)
-      add({ k: 'note', text: r === 'sent' ? `Sent to ${action.to} on WhatsApp.` : r === 'opened' ? 'WhatsApp is open with the message written: tap Send. Turn on "Jarvis WhatsApp send" in Settings to skip this.' : `WhatsApp did not send it (${r}).` })
+      add({ k: 'note', text: r === 'sent' ? `Sent to ${action.to} on WhatsApp.` : r === 'opened' ? 'WhatsApp is open with the message written: tap Send. Turn on "Minna WhatsApp send" in Settings to skip this.' : `WhatsApp did not send it (${r}).` })
       return r === 'sent' || r === 'opened' ? r : 'failed'
     }
     if (action.app === 'whatsapp') {
@@ -1544,7 +1544,7 @@ export default function App () {
   }
 
   // WhatsApp row: installed or not.
-  const waLine = apps.whatsapp === false ? 'Not on this phone' : apps.whatsapp ? (Platform.OS === 'android' && perms.sender === 'on' ? 'Jarvis sends it after your yes' : 'Opens WhatsApp with the message written') : 'Checking'
+  const waLine = apps.whatsapp === false ? 'Not on this phone' : apps.whatsapp ? (Platform.OS === 'android' && perms.sender === 'on' ? 'Minna sends it after your yes' : 'Opens WhatsApp with the message written') : 'Checking'
   const waAction = apps.whatsapp === false ? { label: 'Get WhatsApp', run: () => Linking.openURL(APPS.whatsapp.store) } : null
 
   const ready = features.brain?.state === 'ready'
@@ -1556,7 +1556,7 @@ export default function App () {
     <SafeAreaView style={[s.page, Platform.OS === 'android' && bars]}>
       <StatusBar style={C.mode === 'dark' ? 'light' : 'dark'} />
       <View style={s.top}>
-        <Text style={s.h1} accessibilityRole="header">Jarvis</Text>
+        <Text style={s.h1} accessibilityRole="header">Minna</Text>
         {p2pOn
           ? <View style={s.p2pPill} accessibilityLabel="Peer to peer on"><View style={[s.dot, { backgroundColor: C.acc }]} /><Text style={s.p2pText}>P2P</Text></View>
           : null}
@@ -1618,7 +1618,7 @@ export default function App () {
             {['ready', 'standby'].includes(features.eyes?.state)
               ? <Pressable accessibilityRole="button" accessibilityLabel="Add a photo" style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn, (!ready || busy) && s.off]} onPress={pickPhoto} disabled={!ready || busy}><MaterialIcons name="add-photo-alternate" size={20} color={C.text} /></Pressable>
               : null}
-            <TextInput style={s.input} value={input} onChangeText={setInput} placeholder={ready ? 'Ask Jarvis' : 'Loading the brain'} placeholderTextColor={C.muted} editable={ready && !busy} onSubmitEditing={() => { const t = input; setInput(''); ask(t) }} returnKeyType="send" cursorColor={C.acc} selectionColor={C.acc} accessibilityLabel="Message Jarvis" />
+            <TextInput style={s.input} value={input} onChangeText={setInput} placeholder={ready ? 'Ask Minna' : 'Loading the brain'} placeholderTextColor={C.muted} editable={ready && !busy} onSubmitEditing={() => { const t = input; setInput(''); ask(t) }} returnKeyType="send" cursorColor={C.acc} selectionColor={C.acc} accessibilityLabel="Message Minna" />
             {typed
               ? <Pressable accessibilityRole="button" accessibilityLabel="Send" style={({ pressed }) => [s.sendBtn, pressed && s.sendBtnOn, (!ready || busy) && s.off]} disabled={!ready || busy} onPress={() => { const t = input; setInput(''); ask(t) }}><MaterialIcons name="arrow-upward" size={20} color={C.ink} /></Pressable>
               : null}
@@ -1803,7 +1803,7 @@ export default function App () {
                     )
                   : null}
                 </View>
-                {friendsOff && friendsOff !== 'locked' ? <Text style={s.err}>{friendsOff === 'unsaved' ? 'Key not saved. Restart Jarvis.' : 'Key on this phone unreadable.'}</Text> : null}
+                {friendsOff && friendsOff !== 'locked' ? <Text style={s.err}>{friendsOff === 'unsaved' ? 'Key not saved. Restart Minna.' : 'Key on this phone unreadable.'}</Text> : null}
                 {friendList.length ? null : <Text style={s.muted}>No friends yet</Text>}
                 {friendList.map((f) => {
                   const where = f.online ? (f.near ? 'Nearby' : 'Online') : f.met === false ? 'Not met' : 'Offline'
@@ -1814,7 +1814,7 @@ export default function App () {
                       <Text style={[s.state, { flex: 0 }]}>{where}</Text>
                       <Pressable
                         accessibilityRole="button" accessibilityLabel={`Remove ${f.name}`} hitSlop={4} style={({ pressed }) => [s.iconBtn, pressed && s.iconBtnOn]}
-                        onPress={() => Alert.alert(`Remove ${f.name}?`, `${f.name}'s Jarvis can no longer ask you anything. To add them back, you make a new code.`, [
+                        onPress={() => Alert.alert(`Remove ${f.name}?`, `${f.name}'s Minna can no longer ask you anything. To add them back, you make a new code.`, [
                           { text: 'Keep', style: 'cancel' },
                           { text: 'Remove', style: 'destructive', onPress: () => friendsBox.remove(f.publicKey).then(refreshFriends).catch((e) => log(`FRIENDS remove failed ${e?.message || e}`)) }
                         ])}
@@ -1823,7 +1823,7 @@ export default function App () {
                   )
                 })}
           {friendCode?.mine
-            ? <Text style={s.muted} selectable>Code shared: works once, 10 minutes, Jarvis open</Text>
+            ? <Text style={s.muted} selectable>Code shared: works once, 10 minutes, Minna open</Text>
             : null}
           {friendCode?.inviting
             ? (
