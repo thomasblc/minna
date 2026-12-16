@@ -45,23 +45,42 @@ export function readText (events, range, { aboutWords = '', now = new Date() } =
   // sit on UTC midnights (yesterday's showed up in "tomorrow" in UTC+ zones).
   const from = range.start.getTime(); const to = range.end.getTime()
   const list = events.filter((e) => e.end > from && e.start < to).sort((a, b) => a.start - b.start)
+  // Said the way a person says it: "Tomorrow you have 2 things: ...", not a log line.
+  const about = aboutWords ? ` about ${aboutWords}` : ''
   if (range.next) {
     const future = list.filter((e) => e.end > now.getTime())
     const e = future[0]
-    if (!e) return { text: `Nothing${aboutWords ? ` about ${aboutWords}` : ''} in the calendar in the next 14 days.` }
-    return { text: `Next${aboutWords ? ` (${aboutWords})` : ''}: ${dayName(new Date(e.start))}, ${line(e)}.`, cards: [card([e], 'Next')] }
+    if (!e) return { text: `You have nothing${about} planned in the next 14 days.` }
+    return { text: `Your next event${about} is ${e.title || 'untitled'}, ${dayWord(new Date(e.start), now)}${e.allDay ? ', all day' : ` at ${clock(new Date(e.start))}`}${e.place ? `, at ${e.place}` : ''}.`, cards: [card([e], 'Next')] }
   }
   if (range.point) {
     const clash = list.filter((e) => !e.allDay && e.start < range.end.getTime() && e.end > range.start.getTime())
+    const span = `${dayWord(range.start, now)} from ${clock(range.start)} to ${clock(range.end)}`
     return clash.length
-      ? { text: `Busy ${range.label}: ${clash.map(line).join('; ')}.`, cards: [card(clash, range.label)] }
-      : { text: `Free ${range.label}: nothing in the calendar then.` }
+      ? { text: `You're busy ${span}: ${listOf(clash)}.`, cards: [card(clash, range.label)] }
+      : { text: `You're free ${span}. Nothing is planned then.` }
   }
-  if (!list.length) return { text: `Nothing${aboutWords ? ` about ${aboutWords}` : ''} in the calendar ${range.label}.` }
+  const oneDay = dayStartMs(range.start) === dayStartMs(new Date(range.end.getTime() - 1))
+  const when = oneDay ? dayWord(range.start, now) : `from ${range.label}`
+  const When = when.charAt(0).toUpperCase() + when.slice(1)
+  if (!list.length) return { text: `You have nothing${about} planned ${when}.` }
   const days = new Map()
   for (const e of list) { const k = dayName(new Date(e.start)); days.set(k, [...(days.get(k) || []), e]) }
-  const parts = [...days].map(([d, es]) => `${days.size > 1 ? `${d}: ` : ''}${es.map(line).join('; ')}`)
-  return { text: `${range.label}${aboutWords ? ` (${aboutWords})` : ''}, ${list.length} in the calendar: ${parts.join('. ')}.`, cards: [card(list, range.label)] }
+  const count = list.length === 1 ? 'one thing' : `${list.length} things`
+  const body = days.size > 1 ? [...days].map(([d, es]) => `${d}, ${listOf(es)}`).join('. ') : listOf(list)
+  return { text: `${When} you have ${count}${about}: ${body}.`, cards: [card(list, range.label)] }
+}
+
+// "Dentist appointment at 10:00, Lunch with Amina at 12:30 and Team call at 16:00".
+function listOf (es) {
+  const items = es.map((e) => `${e.title || 'an untitled event'}${e.allDay ? ', all day' : ` at ${clock(new Date(e.start))}`}${e.place ? ` (${e.place})` : ''}`)
+  return items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items.at(-1)}` : items[0]
+}
+const dayStartMs = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+// "today", "tomorrow", "on Tuesday 15 December".
+function dayWord (d, now) {
+  const n = Math.round((dayStartMs(d) - dayStartMs(now)) / 864e5)
+  return n === 0 ? 'today' : n === 1 ? 'tomorrow' : n === -1 ? 'yesterday' : `on ${dayName(d)}`
 }
 
 /** The calendar card: a list of events under a title. */

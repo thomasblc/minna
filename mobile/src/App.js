@@ -971,7 +971,7 @@ export default function App () {
       }
       log(`CAL created ${id}${a.invitees?.length ? `, ${invited} of ${a.invitees.length} invited` : ''}`)
       friendsBox.refreshBusy()
-      add({ k: 'note', text: `Saved in ${a.to}.${a.invitees?.length ? ` Invitation sent to ${invited} of ${a.invitees.length}.` : ''}${a.missing?.length ? ` Not invited: ${a.missing.join('; ')}.` : ''}` })
+      add({ k: 'note', text: `Done, it's in your ${a.to} calendar.${a.invitees?.length ? ` Invitation sent to ${invited} of ${a.invitees.length}.` : ''}${a.missing?.length ? ` Not invited: ${a.missing.join('; ')}.` : ''}` })
       return 'sent'
     }
     const inv = getState(`invite.${a.eventId}`, null)

@@ -67,9 +67,11 @@ export const FEATURES = {
   },
   ears: {
     label: 'Listening',
-    detail: 'TranscribePsy',
+    detail: 'TranscribePsy2',
     needMB: 350,
-    load: () => sdk.loadModel({ modelSrc: sdk.PARAKEET_TRANSCRIBEPSY_250M_EU_Q8_0, modelType: 'parakeet-transcription', modelConfig: { useGPU: useGPU() }, onProgress: progress('ears') })
+    // TranscribePsy2-250M-EU-sub (Q8_0, 305 MB, the size of v1) from Hugging Face: not in the SDK registry yet,
+    // same Parakeet engine as TranscribePsy v1.
+    load: () => sdk.loadModel({ modelSrc: 'https://huggingface.co/qvac/TranscribePsy2-250M-EU-sub-ggufs/resolve/main/transcribepsy2-250m-eu-sub-q8_0.gguf', modelType: 'parakeet-transcription', modelConfig: { useGPU: useGPU() }, onProgress: progress('ears') })
   },
   eyes: {
     label: 'Photos',

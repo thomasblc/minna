@@ -69,6 +69,7 @@ Notes:
 |---|---|---|---|---|---|
 | TranscribePsy 250M (speech to text) | Seeker, CPU | load; transcribe 5.1 s of speech | 1.5 s; 0.47 s | 2026-11-17 | [S5] |
 | TranscribePsy 250M | iPhone 13 | load on demand, warm / cold | 2.4 s / 15.7 s | 2026-11-26 | [S3] |
+| TranscribePsy2 250M (speech to text, Q8_0 from Hugging Face) | Seeker, CPU | first load with download; transcribe 5.1 s of speech | 21 s; 0.38 s | 2026-12-16 | [S8] |
 | Supertonic (text to speech) | Seeker, CPU | load; make 5.1 s of speech | 1 s; 3.2 s | 2026-11-17 | [S5] |
 | Supertonic | iPhone 13, GPU | make 5 s of speech | about 1 s | 2026-11-17 | [S2] |
 | Supertonic | iPhone 13 | load on demand, warm | 2.0 to 2.6 s | 2026-11-26 | [S3] |
@@ -117,3 +118,4 @@ not part of this repository; the numbers are copied from them with their dates.
 - [S6] Mac dev-set run of 2026-11-18 (`node eval/run.mjs`, result file in `eval/results/`, not committed):
   128 of 137 passed, median and p95 computed from its per-request times.
 - [S7] Seeker LLM bench of 2026-11-25: `eval/android-llm-bench.sh`, summarised by `eval/llm-bench-report.py`.
+- [S8] Seeker launch self-test of 2026-12-16 (`--probe`): FEATURE and PROBE lines of the app log.

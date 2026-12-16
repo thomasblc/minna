@@ -11,6 +11,9 @@ Minna (prototype name: Jarvis) is an open-source voice agent that runs on the ph
 route, searches the web and asks a friend's own Minna, peer to peer, whether they are free. No cloud AI,
 no account, no API key.
 
+**Demo**: [Minna on a CPU-only Android phone, 1 min 48 s](docs/minna-demo.mp4). My own voice, a real
+recording; waits over 10 s are sped up and labelled, and phone numbers and email addresses are blurred.
+
 The code, the app and the wake word still use the prototype name, Jarvis.
 
 Reference phones: an iPhone 13 (4 GB of RAM, 2021) and a Solana Seeker (MediaTek Dimensity 7300, CPU only).
@@ -48,7 +51,6 @@ Three things follow from that:
 | Questions about a photo | yes | yes | yes |
 | Read the screen | no (iOS rule) | yes | yes |
 | Ask a friend's agent, peer to peer | yes | yes | yes |
-| Testnet wallet: pay a friend by name | Sepolia only | Sepolia only | no |
 
 ### Measured speed
 
@@ -78,7 +80,7 @@ Two choices made these numbers possible:
 ## How it works
 
 ```
- voice --> TranscribePsy 250M (speech to text, on device)
+ voice --> TranscribePsy2 250M (speech to text, on device)
              |
              v
         core/intent.mjs -- simple look-up? --> tool --> answer said by code
@@ -98,7 +100,7 @@ Two choices made these numbers possible:
 - **`mobile/`**: one Expo app for iPhone and Android. The QVAC SDK runs the models in a Bare worker;
   Swift and Kotlin modules handle routes, the calendar, the vault and, on Android, sending.
 - **`server.js`, `lib/`, `app/`**: the Mac version, an Electron app around a local server.
-- **Models**: BotPsy 0.8B (4-bit, 529 MB) decides and calls tools. TranscribePsy 250M (305 MB) listens.
+- **Models**: BotPsy 0.8B (4-bit, 529 MB) decides and calls tools. TranscribePsy2 250M (305 MB, from Hugging Face) listens.
   Supertonic speaks. VisionPsy reads photos. SDXS draws pictures. Every model file is checked against a
   pinned SHA-256 (`core/model-manifest.mjs`) before it loads.
 - **Friends**: each device has an Ed25519 key and meets its friends on Hyperswarm, with no server. A
@@ -192,8 +194,8 @@ The network is used only for:
 - look-ups that are online by nature: weather (Open-Meteo), web search (DuckDuckGo, Brave and Wikipedia
   result pages, no key), routes and place names (Apple Maps on Apple devices, OpenStreetMap routers
   elsewhere);
-- features you turn on: your own mail server, your friends' devices over Hyperswarm (end-to-end
-  encrypted, no server in between), and the testnet wallet (a public Sepolia node).
+- features you turn on: your own mail server and your friends' devices over Hyperswarm (end-to-end
+  encrypted, no server in between).
 
 Logs on the phone carry no content by default. The conversation lives in memory only. The threat model
 and the permission table are in `SECURITY.md`.
@@ -215,10 +217,9 @@ Apache 2.0. See `LICENSE` and `NOTICE`.
 
 ## Credits
 
-- [QVAC](https://qvac.tether.io) SDK and the Psy models: BotPsy (tool calling), TranscribePsy (speech
+- [QVAC](https://qvac.tether.io) SDK and the Psy models: BotPsy (tool calling), TranscribePsy2 (speech
   recognition), VisionPsy (vision). BotPsy is fine-tuned from Qwen3.5 0.8B.
 - Supertonic for speech, SDXS for pictures.
 - [Holepunch](https://holepunch.to): Hyperswarm and Bare.
-- WDK for the testnet wallet.
 - OpenStreetMap, OSRM, Photon, Nominatim and Open-Meteo for maps, routes and weather.
 - Expo and React Native.

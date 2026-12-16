@@ -60,7 +60,11 @@ export async function weather ({ city, date }, ctx) {
     now: i === 0 && j.current ? { temp: Math.round(j.current.temperature_2m), desc: WMO[j.current.weather_code] || '', sky: skyOf(j.current.weather_code) } : null,
     days: [i, i + 1, i + 2].filter((k) => k < days.length).map((k) => ({ label: k === 0 ? 'Today' : k === 1 ? 'Tomorrow' : new Date(`${days[k]}T12:00:00`).toLocaleDateString('en-GB', { weekday: 'long' }), desc: WMO[d.weather_code[k]] || '', sky: skyOf(d.weather_code[k]), min: Math.round(d.temperature_2m_min[k]), max: Math.round(d.temperature_2m_max[k]), rain: d.precipitation_probability_max[k] ?? 0 }))
   }
-  return { text: `${place.label}, ${label}: ${WMO[d.weather_code[i]] || 'unknown'}, ${Math.round(d.temperature_2m_min[i])} to ${Math.round(d.temperature_2m_max[i])} degrees, ${d.precipitation_probability_max[i] ?? 0}% chance of rain.${now} (Open-Meteo)`, card }
+  // Said the way a person says it: "Tomorrow in Nairobi: mostly clear, between 14 and 28 degrees...".
+  const town = place.label.split(',')[0]
+  const when = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : `On ${label}`
+  const nowSaid = i === 0 && j.current ? ` Right now it's ${Math.round(j.current.temperature_2m)} degrees.` : ''
+  return { text: `${when} in ${town}: ${WMO[d.weather_code[i]] || 'unknown'}, between ${Math.round(d.temperature_2m_min[i])} and ${Math.round(d.temperature_2m_max[i])} degrees, with a ${d.precipitation_probability_max[i] ?? 0}% chance of rain.${nowSaid} (Open-Meteo)`, card }
 }
 
 // ---- location: the browser's position, named by OpenStreetMap's Nominatim (1 request a second max) --
